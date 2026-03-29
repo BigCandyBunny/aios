@@ -1,0 +1,56 @@
+"""Celery application factory.
+
+Author: Leif Naess
+"""
+
+import logging
+
+from celery import Celery
+
+from aios.config import Settings
+from aios.worker.beat_schedule import get_beat_schedule
+
+logger = logging.getLogger(__name__)
+
+
+def create_celery_app(settings: Settings | None = None) -> Celery:
+    """Create and configure the Celery application.
+
+    Author: Leif Naess
+    """
+    if settings is None:
+        settings = Settings()  # type: ignore[call-arg]
+
+    app = Celery("aios")
+
+    app.conf.update(
+        broker_url=settings.redis_url,
+        result_backend=settings.redis_url,
+        task_serializer="json",
+        result_serializer="json",
+        accept_content=["json"],
+        timezone="UTC",
+        enable_utc=True,
+        task_track_started=True,
+        task_acks_late=True,
+        worker_prefetch_multiplier=1,
+        beat_schedule=get_beat_schedule(),
+    )
+
+    app.autodiscover_tasks(["aios.worker.tasks"])
+
+    return app
+
+
+def get_celery_app() -> Celery:
+    """Return the module-level Celery app, creating it on first call.
+
+    Author: Leif Naess
+    """
+    global _celery_app
+    if _celery_app is None:
+        _celery_app = create_celery_app()
+    return _celery_app
+
+
+_celery_app: Celery | None = None
