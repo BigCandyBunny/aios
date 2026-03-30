@@ -1,0 +1,133 @@
+"""Token budget tracking and cost enforcement for agents.
+
+Author: Leif Naess
+"""
+
+import logging
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+# Anthropic pricing per million tokens (as of 2025)
+MODEL_PRICING: dict[str, dict[str, float]] = {
+    "claude-sonnet-4-20250514": {"input": 3.0, "output": 15.0},
+    "claude-opus-4-20250514": {"input": 15.0, "output": 75.0},
+}
+
+DEFAULT_BUDGET_USD = 5.0
+SOFT_CAP_RATIO = 0.8
+
+
+@dataclass
+class UsageRecord:
+    """Token usage from a single API call.
+
+    Author: Leif Naess
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass
+class BudgetTracker:
+    """Track cumulative token usage and enforce cost caps.
+
+    Author: Leif Naess
+    """
+
+    budget_usd: float = DEFAULT_BUDGET_USD
+    model: str = "claude-opus-4-20250514"
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    call_count: int = 0
+    _exceeded: bool = field(default=False, init=False)
+
+    @property
+    def cost_usd(self) -> float:
+        """Calculate current cumulative cost in USD.
+
+        Author: Leif Naess
+        """
+        pricing = MODEL_PRICING.get(self.model, {"input": 15.0, "output": 75.0})
+        input_cost = (self.total_input_tokens / 1_000_000) * pricing["input"]
+        output_cost = (self.total_output_tokens / 1_000_000) * pricing["output"]
+        return input_cost + output_cost
+
+    @property
+    def remaining_usd(self) -> float:
+        """Calculate remaining budget in USD.
+
+        Author: Leif Naess
+        """
+        return max(0.0, self.budget_usd - self.cost_usd)
+
+    @property
+    def at_soft_cap(self) -> bool:
+        """Check if spending has reached the soft cap (80% of budget).
+
+        Author: Leif Naess
+        """
+        return self.cost_usd >= self.budget_usd * SOFT_CAP_RATIO
+
+    @property
+    def at_hard_cap(self) -> bool:
+        """Check if spending has reached or exceeded the hard cap.
+
+        Author: Leif Naess
+        """
+        return self.cost_usd >= self.budget_usd
+
+    def record_usage(self, usage: UsageRecord) -> None:
+        """Record token usage from an API call.
+
+        Author: Leif Naess
+        """
+        self.total_input_tokens += usage.input_tokens
+        self.total_output_tokens += usage.output_tokens
+        self.call_count += 1
+
+        if self.at_hard_cap and not self._exceeded:
+            self._exceeded = True
+            logger.warning(
+                "Budget hard cap reached: $%.4f / $%.2f (%d calls)",
+                self.cost_usd,
+                self.budget_usd,
+                self.call_count,
+            )
+        elif self.at_soft_cap:
+            logger.info(
+                "Budget soft cap reached: $%.4f / $%.2f (%d calls)",
+                self.cost_usd,
+                self.budget_usd,
+                self.call_count,
+            )
+
+    def check_budget(self) -> None:
+        """Raise if hard cap has been reached.
+
+        Author: Leif Naess
+        """
+        if self.at_hard_cap:
+            raise BudgetExceededError(
+                f"Budget exceeded: ${self.cost_usd:.4f} / ${self.budget_usd:.2f} "
+                f"after {self.call_count} calls"
+            )
+
+    def soft_cap_instruction(self) -> str:
+        """Return instruction to append to system prompt when at soft cap.
+
+        Author: Leif Naess
+        """
+        return (
+            f"\n\nIMPORTANT: You have used ${self.cost_usd:.4f} of your "
+            f"${self.budget_usd:.2f} budget. Please wrap up your current work "
+            f"and provide your final answer. Remaining budget: ${self.remaining_usd:.4f}."
+        )
+
+
+class BudgetExceededError(Exception):
+    """Raised when an agent's budget hard cap is exceeded.
+
+    Author: Leif Naess
+    """

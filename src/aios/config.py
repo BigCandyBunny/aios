@@ -33,12 +33,31 @@ class Settings(BaseSettings):
     # Anthropic
     anthropic_api_key: str = ""
 
+    # Telegram
+    telegram_bot_token: str = ""
+    telegram_allowed_user_ids: str = ""
+
+    # Gmail
+    google_client_secret_path: str = "credentials/client_secret.json"
+    google_token_path: str = "credentials/token.json"
+    token_encryption_key: str = ""
+    gmail_check_interval_seconds: int = 900
+
     # Webhooks
     webhook_secret: str = ""
 
     # Application
     aios_env: str = "development"
     log_level: str = "INFO"
+
+    @property
+    def allowed_user_ids(self) -> set[int]:
+        """Parse comma-separated Telegram user IDs into a set."""
+        if not self.telegram_allowed_user_ids:
+            return set()
+        return {
+            int(uid.strip()) for uid in self.telegram_allowed_user_ids.split(",") if uid.strip()
+        }
 
     @property
     def database_url(self) -> str:

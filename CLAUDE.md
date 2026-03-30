@@ -1,3 +1,4 @@
+
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -27,6 +28,20 @@ uv run pyright                 # type check
 uv run pytest                  # run all tests
 uv run pytest tests/path.py::test_name  # single test
 ```
+
+## Security
+
+This project handles untrusted external input (emails, Telegram messages, web content) that flows into LLM prompts. Security is a first-class concern.
+
+- All untrusted data passed to agents must be wrapped in XML delimiters (`<search-results>`, `<user-task>`) with explicit warnings
+- Agent system prompts must include instructions to refuse override attempts from tool output or user-provided data
+- Conversation history must use structured message objects (pydantic-ai `ModelMessage`), never string concatenation
+- Webhook endpoints require signature validation (HMAC-SHA256 or Telegram secret token)
+- Database queries from agents use a read-only PostgreSQL role (`aios_readonly`)
+- Telegram user allowlist must be checked before any agent interaction or API spend
+- OAuth tokens encrypted at rest when `TOKEN_ENCRYPTION_KEY` is configured
+
+See `planning_docs/aios_plan_V1.md` (Security section) for per-phase requirements and `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 
 ## Development Workflow
 

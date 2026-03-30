@@ -91,4 +91,4 @@ class TestSettings:
         monkeypatch.delenv("POSTGRES_PASSWORD", raising=False)
 
         with pytest.raises(ValidationError):
-            Settings()  # type: ignore[call-arg]
+            Settings(_env_file=None)  # type: ignore[call-arg]

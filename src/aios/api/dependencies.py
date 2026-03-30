@@ -46,6 +46,14 @@ async def get_db_session() -> AsyncGenerator[AsyncSession]:
         yield session
 
 
+def get_db_session_factory() -> async_sessionmaker[AsyncSession] | None:
+    """Return the stored session factory, or None if not initialized.
+
+    Author: Leif Naess
+    """
+    return _session_factory
+
+
 def get_redis_client() -> Redis | None:  # type: ignore[type-arg]
     """Return the stored Redis client, or None if not configured.
 

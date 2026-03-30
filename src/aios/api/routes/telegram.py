@@ -1,0 +1,89 @@
+"""Telegram webhook endpoint with chat agent integration.
+
+Author: Leif Naess
+"""
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Header, HTTPException, Request
+
+from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
+from aios.api.dependencies import get_db_session_factory
+from aios.services.telegram import TelegramService
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/telegram", tags=["telegram"])
+
+# Module-level agent instance — created once, reused across requests
+_chat_agent = create_chat_agent()
+
+
+@router.post("/webhook")
+async def telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str = Header(..., alias="X-Telegram-Bot-Api-Secret-Token"),
+) -> dict[str, Any]:
+    """Receive Telegram updates and route to chat agent.
+
+    Author: Leif Naess
+    """
+    settings = request.app.state.settings
+    expected_secret = settings.webhook_secret
+
+    if not expected_secret:
+        logger.error("Webhook secret not configured — rejecting Telegram webhook")
+        raise HTTPException(status_code=503, detail="Webhook not configured")
+
+    if x_telegram_bot_api_secret_token != expected_secret:
+        logger.warning("Invalid Telegram webhook secret token")
+        raise HTTPException(status_code=403, detail="Invalid secret token")
+
+    body = await request.json()
+    message = body.get("message", {})
+    if not message:
+        return {"status": "ok", "action": "no_message"}
+
+    from_user = message.get("from", {})
+    user_id = from_user.get("id")
+    chat_id = message.get("chat", {}).get("id")
+    text = message.get("text", "")
+
+    if user_id is None or chat_id is None:
+        return {"status": "ok", "action": "incomplete_message"}
+
+    allowed_ids = settings.allowed_user_ids
+    if allowed_ids and user_id not in allowed_ids:
+        logger.warning("Telegram message from unauthorized user_id=%d, ignoring", user_id)
+        return {"status": "ok", "action": "unauthorized"}
+
+    if not text:
+        return {"status": "ok", "action": "no_text"}
+
+    logger.info("Telegram message from user_id=%d chat_id=%d: %s", user_id, chat_id, text[:50])
+
+    session_factory = get_db_session_factory()
+    if session_factory is None:
+        logger.error("Database session factory not available")
+        raise HTTPException(status_code=503, detail="Database not available")
+
+    deps = ChatDeps(
+        chat_id=chat_id,
+        session_factory=session_factory,
+        anthropic_api_key=settings.anthropic_api_key,
+    )
+
+    try:
+        response_text = await handle_message(_chat_agent, deps, text)
+
+        telegram = TelegramService(
+            bot_token=settings.telegram_bot_token,
+            allowed_user_ids=allowed_ids,
+        )
+        await telegram.send_message(chat_id=chat_id, text=response_text)
+
+        return {"status": "ok", "action": "responded", "chat_id": chat_id}
+    except Exception:
+        logger.exception("Error processing Telegram message from chat_id=%d", chat_id)
+        return {"status": "error", "action": "agent_error", "chat_id": chat_id}

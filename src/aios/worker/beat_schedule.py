@@ -3,6 +3,7 @@
 Author: Leif Naess
 """
 
+import os
 from typing import Any
 
 
@@ -11,10 +12,11 @@ def get_beat_schedule() -> dict[str, Any]:
 
     Author: Leif Naess
     """
+    interval = int(os.environ.get("GMAIL_CHECK_INTERVAL_SECONDS", "900"))
+
     return {
-        # Phase 2 will add:
-        # "gmail-check": {
-        #     "task": "aios.worker.tasks.gmail.check_gmail",
-        #     "schedule": 900.0,  # 15 minutes
-        # },
+        "gmail-check": {
+            "task": "aios.worker.tasks.gmail.check_gmail",
+            "schedule": float(interval),
+        },
     }

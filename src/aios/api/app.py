@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from aios.api.dependencies import set_redis_client, set_session_factory
-from aios.api.routes import health, webhooks
+from aios.api.routes import health, telegram, webhooks
 from aios.config import Settings
 from aios.database import create_engine, create_session_factory
 
@@ -64,5 +64,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(webhooks.router)
+    app.include_router(telegram.router)
 
     return app
