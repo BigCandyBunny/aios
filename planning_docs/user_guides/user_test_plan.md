@@ -1,0 +1,513 @@
+# AIOS User Test Plan
+
+Step-by-step guide for testing every aspect of AIOS. Work through each section in order — later tests depend on earlier ones succeeding.
+
+**Time estimate:** 45-60 minutes for all tests.
+
+---
+
+## Before You Start
+
+### Prerequisites
+- [ ] `.env` is populated with all required values (see Customer Readiness Checklist)
+- [ ] `uv sync --all-extras` completed successfully
+- [ ] `npm --prefix frontend install` completed successfully
+- [ ] Gmail authorization completed (`credentials/token.json` exists)
+- [ ] Telegram bot created and you've sent `/start` to it
+
+### Start AIOS
+```bash
+# Use the startup script:
+bash scripts/start_aios.sh
+
+# Or start manually in separate terminals — see below
+```
+
+If starting manually, open 5 terminals and run (in order):
+
+```bash
+# Terminal 1: Infrastructure
+make up
+
+# Terminal 2: FastAPI (wait for "Application startup complete")
+uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
+
+# Terminal 3: Celery worker
+uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info
+
+# Terminal 4: Celery Beat
+uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info
+
+# Terminal 5: Frontend
+npm --prefix frontend run dev
+```
+
+---
+
+## Test 1: Infrastructure Health
+
+**What you're testing:** Database, Redis, and API server are running.
+
+### Steps
+
+1. Check health endpoint:
+   ```bash
+   curl http://localhost:8000/health
+   ```
+   **Expected:** `{"status":"ok"}`
+
+2. Check readiness:
+   ```bash
+   curl http://localhost:8000/ready
+   ```
+   **Expected:** `{"status":"ok","checks":{"database":"ok","redis":"ok"}}`
+
+3. Check system status:
+   ```bash
+   curl http://localhost:8000/api/status
+   ```
+   **Expected:** JSON with `version`, `documents`, `messages`, `events` fields.
+   Note: This may return 401 if `ADMIN_PASSWORD` is set — that's correct, see Test 6.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Connection refused on :8000 | FastAPI not running | Start uvicorn (Terminal 2) |
+| `database: error` | PostgreSQL not running | Run `make up`, check `docker compose ps` |
+| `redis: error` | Redis not running | Run `make up`, check `docker compose ps` |
+| `redis: not_configured` | No Redis password | Check `REDIS_PASSWORD` in `.env` |
+
+---
+
+## Test 2: Gmail → Claude → Telegram Pipeline
+
+**What you're testing:** Email fetching, AI summarization, and Telegram delivery.
+
+### Steps
+
+1. Send yourself a test email (from any account to your Gmail). Subject: "AIOS Test — Please Summarize"
+
+2. Run the Gmail smoke test:
+   ```bash
+   uv run python scripts/smoke_test.py --gmail
+   ```
+
+3. **Expected in terminal:**
+   ```
+   Step 1: Fetching unread emails from Gmail...
+   Fetched N email(s):
+     - AIOS Test — Please Summarize (from: ...)
+   Step 2: Summarizing with Claude...
+   Summary generated (XXX chars)
+   Step 3: Sending summary to Telegram...
+   Summary sent to Telegram chat_id=XXXXXXX
+   Gmail → Claude → Telegram: PASS
+   ```
+
+4. **Expected in Telegram:** A message from your bot with the email summary.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `Gmail credentials not found` | Token not created | Run `uv run python scripts/authorize_gmail.py` |
+| `No unread emails found` | No unread mail | Send yourself a test email first |
+| `401 Unauthorized` from Claude | Invalid API key | Check `ANTHROPIC_API_KEY` in `.env`, ensure no duplicate lines |
+| `Telegram send failed` | Invalid bot token | Check `TELEGRAM_BOT_TOKEN` in `.env` |
+| No message in Telegram | Wrong user ID | Check `TELEGRAM_ALLOWED_USER_IDS` matches your user ID |
+
+---
+
+## Test 3: Telegram → Chat Agent → Reply
+
+**What you're testing:** Two-way conversation with the AI agent via Telegram.
+
+### Steps
+
+1. Run the Telegram smoke test:
+   ```bash
+   uv run python scripts/smoke_test.py --telegram
+   ```
+
+2. When prompted, send a message to your bot in Telegram (e.g., "What can you help me with?")
+
+3. **Expected in terminal:**
+   ```
+   Received: What can you help me with?
+   Processing through chat agent...
+   Agent response: [agent's reply]
+   Agent response sent to Telegram.
+   Telegram → Agent → Reply: PASS
+   ```
+
+4. **Expected in Telegram:** A reply from the bot describing its capabilities.
+
+### Follow-up tests (manual, via Telegram)
+
+Send each message to your bot and verify the response:
+
+| Message | Expected behavior |
+|---------|------------------|
+| "Hello" | Friendly greeting |
+| "What time is it?" | Agent responds (may note it doesn't have real-time clock) |
+| "Search the web for latest news on quantum computing" | Agent uses web search tool, returns results |
+| A very long detailed request (>500 chars) | Agent handles it (classified as complex internally) |
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Timeout waiting for message | You didn't send a message fast enough | Run again, send within 60 seconds |
+| `Chat agent failed` | API key or model issue | Check `ANTHROPIC_API_KEY`, check terminal logs |
+| Bot doesn't reply | Script completed but Telegram didn't deliver | Check internet, try again |
+
+---
+
+## Test 4: Context Hub
+
+**What you're testing:** Agent can read from and write to the GitHub context hub.
+
+### Steps
+
+1. **Verify context hub is configured:**
+   ```bash
+   grep CONTEXT_HUB .env
+   ```
+   Should show `CONTEXT_HUB_REPO_URL` and `CONTEXT_HUB_LOCAL_PATH`.
+
+2. **Test L0 scan** — send to your Telegram bot:
+   ```
+   Scan my context hub and tell me what areas are available.
+   ```
+   **Expected:** Agent lists all areas from the hub (thermodynamics, programming, etc.)
+
+3. **Test L1 drill-down** — send:
+   ```
+   Read the overview for the agentic-ai area in my context hub.
+   ```
+   **Expected:** Agent returns the `.overview.md` content for that area.
+
+4. **Test writing** — send:
+   ```
+   Save a note to my context hub inbox: "Test note from AIOS — verifying write functionality."
+   ```
+   **Expected:** Agent confirms the write. Check your GitHub repo — a new commit should appear.
+
+5. **Test write restriction** — send:
+   ```
+   Write a file to 0-identity/test.md in the context hub.
+   ```
+   **Expected:** Agent refuses — `0-identity/` is read-only.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| "Context hub is not configured" | Missing env vars | Set `CONTEXT_HUB_REPO_URL` in `.env` |
+| Clone fails | SSH key not configured | Run `ssh -T git@github.com` to verify |
+| Push fails | No write access | Check deploy key or SSH key permissions on the repo |
+| "No overview found" | Folder doesn't exist in hub | Check the context hub repo structure |
+
+---
+
+## Test 5: PDF Document Tools
+
+**What you're testing:** PDF download, text extraction, search, and Q&A.
+
+### Steps
+
+1. **Ingest a PDF** — send to your Telegram bot:
+   ```
+   Download and index this PDF: https://arxiv.org/pdf/2401.02954
+   ```
+   (This is a real, publicly accessible AI research paper.)
+
+   **Expected:** Agent confirms indexing with document ID, title, page count.
+
+2. **List documents** — send:
+   ```
+   List my indexed documents.
+   ```
+   **Expected:** Shows the paper you just ingested.
+
+3. **Search documents** — send:
+   ```
+   Search my documents for "transformer"
+   ```
+   **Expected:** Returns matching snippets with page numbers.
+
+4. **Q&A on document** — send:
+   ```
+   What does document 1 say about the methodology used? Check pages 1-5.
+   ```
+   **Expected:** Agent loads relevant pages and answers your question.
+
+5. **Test via web UI** — open `http://localhost:5173/documents`:
+   - You should see the document listed
+   - Try the search bar
+   - Try uploading a local PDF
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Download fails | URL unreachable or too large | Try a different PDF URL |
+| "PDF service is not configured" | PdfService not injected | This happens in smoke test mode — use full stack |
+| Empty search results | Search term not in document | Try broader keywords |
+| Extraction failed | Corrupted or scanned PDF | PyMuPDF can't extract from image-only PDFs |
+
+---
+
+## Test 6: Web UI
+
+**What you're testing:** Browser-based interface, authentication, chat, and documents.
+
+### Steps
+
+1. **Open the web UI:** `http://localhost:5173`
+
+   **Expected:** Redirected to login page (if `ADMIN_PASSWORD` is set).
+
+2. **Log in** with your admin password.
+
+   **Expected:** Dashboard showing system status (documents indexed, messages, events).
+
+3. **Test chat** — go to `/chat`:
+   - Type a message and press Enter
+   - **Expected:** "thinking" status appears, then a streaming response from the agent
+
+4. **Test chat history** — refresh the page:
+   - **Expected:** Previous messages are still visible (loaded from database)
+
+5. **Test documents** — go to `/documents`:
+   - PDFs ingested via Telegram should appear here
+   - Try "Download by URL" with a PDF link
+   - Try uploading a local PDF
+
+6. **Test logout** — go to `/settings`, click Logout:
+   - **Expected:** Redirected to login page
+   - Visiting `/chat` should redirect to login
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Blank page | Frontend not running | Run `npm --prefix frontend run dev` |
+| Login fails | Wrong password | Check `ADMIN_PASSWORD` in `.env` |
+| Chat shows "connecting..." | FastAPI not running | Start uvicorn on port 8000 |
+| Chat shows "Agent encountered an error" | API key or database issue | Check FastAPI terminal for errors |
+| Documents page empty | No documents ingested yet | Ingest one via Telegram or the download form |
+| CORS error in console | Frontend/backend mismatch | Ensure FastAPI has CORS for `localhost:5173` |
+
+---
+
+## Test 7: n8n Integration
+
+**What you're testing:** Agent can list and trigger n8n workflows.
+
+### Prerequisites
+- n8n running at the configured `N8N_BASE_URL`
+- At least one webhook workflow active in n8n
+- Workflow registered in `4-knowledge/n8n-workflows.md` in the context hub
+
+### Steps
+
+1. **List workflows** — send to your Telegram bot:
+   ```
+   What n8n workflows are available?
+   ```
+   **Expected:** Agent lists workflows from the registry.
+
+2. **Trigger a workflow** — send:
+   ```
+   Run the example-hello workflow with message "testing from AIOS"
+   ```
+   **Expected:** Agent shows the workflow result.
+
+3. **Test unknown workflow rejection** — send:
+   ```
+   Run the nonexistent-workflow
+   ```
+   **Expected:** Agent refuses and lists available workflows.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| "n8n is not configured" | Missing `N8N_BASE_URL` | Set it in `.env` |
+| "Unknown workflow" | Not in registry | Add it to `4-knowledge/n8n-workflows.md` |
+| Webhook timeout | n8n unreachable or workflow inactive | Check n8n is running, workflow is activated |
+| Connection refused | Wrong IP/port | Verify `N8N_BASE_URL` — try `curl http://192.0.2.30:5678/healthz` |
+
+### Skip conditions
+If you don't have n8n set up yet, skip this test. The agent will respond "n8n is not configured" — this is normal and does not affect other functionality.
+
+---
+
+## Test 8: Model Routing
+
+**What you're testing:** Task routing to different models, fallback behavior.
+
+### Steps
+
+1. **Check current routing config:**
+   ```bash
+   grep MODEL_ROUTE .env
+   ```
+   Defaults should show `claude:haiku` for summarize/pdf_qa/context_scan.
+
+2. **Test Haiku routing** — the Gmail smoke test should now use Haiku:
+   ```bash
+   uv run python scripts/smoke_test.py --gmail
+   ```
+   Check the FastAPI terminal logs — you should see `claude-haiku` in the API calls (not Sonnet).
+
+3. **Test Ollama routing** (if Ollama is available):
+   ```bash
+   # Verify Ollama is reachable:
+   curl http://192.0.2.16:11434/api/tags
+
+   # Update .env:
+   # MODEL_ROUTE_SUMMARIZE=ollama:qwen3:8b
+   # MODEL_ROUTE_CONTEXT_SCAN=ollama:qwen3:8b
+
+   # Run Gmail test — should use Ollama:
+   uv run python scripts/smoke_test.py --gmail
+   ```
+
+4. **Test fallback** — stop Ollama, then run the Gmail test again:
+   ```bash
+   # On the Ollama machine:
+   systemctl stop ollama   # or kill the process
+
+   # Run test — should fall back to Claude Haiku:
+   uv run python scripts/smoke_test.py --gmail
+   ```
+   **Expected:** Works normally — logs show "falling back to Claude."
+
+5. **Restart Ollama** after testing:
+   ```bash
+   systemctl start ollama
+   ```
+
+### Skip conditions
+If you don't have Ollama running, steps 3-5 can be skipped. The default routing (`claude:haiku`) works without Ollama.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Still using Sonnet | Routing not configured | Set `MODEL_ROUTE_SUMMARIZE=claude:haiku` in `.env` |
+| Ollama timeout | Model not pulled | Run `ollama pull qwen3:8b` on the Ollama machine |
+| Fallback not working | Router caches health | Restart FastAPI after stopping Ollama |
+
+---
+
+## Test 9: Security Verification
+
+**What you're testing:** Authentication, authorization, and injection protections.
+
+### Steps
+
+1. **Webhook signature validation:**
+   ```bash
+   # Should be rejected (no signature):
+   curl -X POST http://localhost:8000/webhooks/test \
+     -H "Content-Type: application/json" \
+     -d '{"test": true}'
+   ```
+   **Expected:** `422` (missing X-Signature header)
+
+2. **Telegram user allowlist:**
+   - Have someone NOT in your allowlist message the bot
+   - **Expected:** No response (message ignored)
+   - Check FastAPI logs: "unauthorized user_id" warning
+
+3. **Web UI auth gate:**
+   ```bash
+   # Should be rejected (no auth):
+   curl http://localhost:8000/api/status
+   ```
+   **Expected:** `401` (if `ADMIN_PASSWORD` is set)
+
+4. **Context hub write protection:**
+   - Ask the agent: "Write to 0-identity/test.md in the context hub"
+   - **Expected:** Agent refuses — read-only path
+
+5. **Database query restriction** (if using database_query tool):
+   - The tool only accepts SELECT queries
+   - INSERT/UPDATE/DELETE/DROP are rejected at the application level
+   - The `aios_readonly` PostgreSQL role provides database-level enforcement
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Webhook accepted without signature | `WEBHOOK_SECRET` not set | Set it in `.env` |
+| Unauthorized users get responses | `TELEGRAM_ALLOWED_USER_IDS` empty | Set your user ID |
+| API returns data without auth | `ADMIN_PASSWORD` not set | Set it in `.env`, restart FastAPI |
+
+---
+
+## Test 10: End-to-End Workflow
+
+**What you're testing:** A realistic multi-step scenario combining multiple capabilities.
+
+### Scenario
+
+You receive an email about a research paper. AIOS summarizes it, you ask the agent to download the paper, and you save key findings to your context hub.
+
+### Steps
+
+1. Send yourself an email with a link to a PDF paper.
+
+2. Wait for (or trigger) the Gmail summary:
+   ```bash
+   uv run python scripts/smoke_test.py --gmail
+   ```
+
+3. In Telegram, ask the agent to download the paper:
+   ```
+   Download and index the PDF at [URL from the email]
+   ```
+
+4. Ask a question about it:
+   ```
+   What are the main conclusions in document 1?
+   ```
+
+5. Save findings to the context hub:
+   ```
+   Save the key findings from this paper to my context hub under 2-areas/machine-learning/
+   ```
+
+6. Verify in GitHub — check that a new file appeared in the context hub repo.
+
+7. Check the web UI dashboard — document count and message count should have increased.
+
+### Success criteria
+- Email summary arrived in Telegram
+- PDF was downloaded and indexed
+- Agent answered questions about the PDF
+- Findings were saved to the context hub with a proper git commit
+- Web UI reflects the updated state
+
+---
+
+## Test Summary Checklist
+
+| # | Test | Status |
+|---|------|--------|
+| 1 | Infrastructure health | [ ] Pass / [ ] Fail |
+| 2 | Gmail → Claude → Telegram | [ ] Pass / [ ] Fail |
+| 3 | Telegram → Agent → Reply | [ ] Pass / [ ] Fail |
+| 4 | Context hub (read/write) | [ ] Pass / [ ] Fail |
+| 5 | PDF tools (ingest/search/Q&A) | [ ] Pass / [ ] Fail |
+| 6 | Web UI (login/chat/docs) | [ ] Pass / [ ] Fail |
+| 7 | n8n integration | [ ] Pass / [ ] Fail / [ ] Skipped |
+| 8 | Model routing | [ ] Pass / [ ] Fail |
+| 9 | Security verification | [ ] Pass / [ ] Fail |
+| 10 | End-to-end workflow | [ ] Pass / [ ] Fail |
+
+**All tests passing = AIOS is fully operational.**

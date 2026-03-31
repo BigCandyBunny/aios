@@ -1,4 +1,10 @@
-.PHONY: up down logs test lint format check migrate shell
+.PHONY: start stop up down logs test lint format check migrate shell smoke
+
+start:
+	bash scripts/start_aios.sh
+
+stop:
+	bash scripts/start_aios.sh --stop
 
 up:
 	docker compose up -d
@@ -31,3 +37,6 @@ migration:
 
 shell:
 	uv run python
+
+smoke:
+	uv run python scripts/smoke_test.py
