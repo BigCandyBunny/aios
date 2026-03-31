@@ -24,6 +24,11 @@ from aios.agents.identity import load_identity
 from aios.agents.tools.context_read import context_read
 from aios.agents.tools.context_write import context_write
 from aios.agents.tools.delegate_task import delegate_task
+from aios.agents.tools.n8n_trigger import (
+    WorkflowRegistry,
+    list_n8n_workflows,
+    trigger_n8n,
+)
 from aios.agents.tools.pdf_query import (
     download_pdf,
     list_documents_tool,
@@ -34,6 +39,7 @@ from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
 from aios.models.message import Message, MessageRole
+from aios.services.n8n import N8nService
 from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
@@ -62,6 +68,8 @@ class ChatDeps:
     context_hub: ContextHub | None = None
     context_loader: ContextLoader | None = None
     pdf_service: PdfService | None = None
+    n8n_service: N8nService | None = None
+    n8n_registry: WorkflowRegistry | None = None
 
 
 def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
@@ -195,6 +203,35 @@ def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
         if ctx.deps.pdf_service is None:
             return "PDF service is not configured."
         return await list_documents_tool(ctx.deps.pdf_service, ctx.deps.session_factory)
+
+    @agent.tool
+    async def run_n8n_workflow(
+        ctx: RunContext[ChatDeps], workflow_name: str, payload: dict[str, object] | None = None
+    ) -> str:
+        """Trigger an n8n automation workflow by name.
+
+        Use list_n8n to see available workflows first.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.n8n_service is None or ctx.deps.n8n_registry is None:
+            return "n8n is not configured."
+        return await trigger_n8n(
+            ctx.deps.n8n_service,
+            ctx.deps.n8n_registry,
+            workflow_name,
+            dict(payload) if payload else None,
+        )
+
+    @agent.tool
+    async def list_n8n(ctx: RunContext[ChatDeps]) -> str:
+        """List available n8n automation workflows.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.n8n_registry is None:
+            return "n8n is not configured."
+        return list_n8n_workflows(ctx.deps.n8n_registry)
 
     return agent
 

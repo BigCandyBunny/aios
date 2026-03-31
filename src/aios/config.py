@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     context_hub_repo_url: str = ""
     context_hub_local_path: str = "data/context-hub"
 
+    # n8n
+    n8n_base_url: str = ""
+    n8n_api_key: str = ""
+    n8n_webhook_timeout: int = 30
+
     # Auth
     admin_password: str = ""
 
