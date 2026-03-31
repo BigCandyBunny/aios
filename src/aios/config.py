@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     context_hub_repo_url: str = ""
     context_hub_local_path: str = "data/context-hub"
 
+    # Auth
+    admin_password: str = ""
+
     # Webhooks
     webhook_secret: str = ""
 

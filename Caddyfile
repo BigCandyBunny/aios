@@ -5,8 +5,12 @@
 
 # Replace with your domain or use localhost for development
 localhost {
-	# Reverse proxy to FastAPI
-	reverse_proxy localhost:8000
+	# API and WebSocket — proxy to FastAPI
+	@api path /api/* /ws/* /health /ready /webhooks/* /telegram/*
+	reverse_proxy @api localhost:8000
+
+	# Frontend — proxy to SvelteKit dev server (or serve built assets)
+	reverse_proxy localhost:5173
 
 	# Security headers
 	header {
@@ -28,8 +32,8 @@ localhost {
 	}
 
 	# Rate limiting for health endpoints
-	@health path /health /ready
-	rate_limit @health {
+	@health_rate path /health /ready
+	rate_limit @health_rate {
 		zone health {
 			key {remote_host}
 			events 10

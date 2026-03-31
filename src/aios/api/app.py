@@ -8,10 +8,12 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 
+from aios.api.auth import AuthMiddleware
 from aios.api.dependencies import set_redis_client, set_session_factory
-from aios.api.routes import health, telegram, webhooks
+from aios.api.routes import auth, chat, documents, health, telegram, webhooks
 from aios.config import Settings
 from aios.database import create_engine, create_session_factory
 
@@ -62,7 +64,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
+    # CORS for frontend dev server
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Auth middleware (skips public routes)
+    if settings.admin_password:
+        app.add_middleware(AuthMiddleware)
+
+    # Routes
     app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(chat.router)
+    app.include_router(documents.router)
     app.include_router(webhooks.router)
     app.include_router(telegram.router)
 
