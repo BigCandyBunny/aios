@@ -28,4 +28,5 @@ Thumbs.db
 *.pid
 
 # Data
-documents/quarantine/
+documents/
+data/

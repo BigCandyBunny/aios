@@ -11,15 +11,22 @@ import os
 from dataclasses import dataclass
 
 from pydantic_ai import Agent, RunContext
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aios.agents.budget import BudgetExceededError, BudgetTracker, UsageRecord
 from aios.agents.chat_agent import _format_search_results
 from aios.agents.identity import load_identity
 from aios.agents.tools.context_read import context_read
 from aios.agents.tools.context_write import context_write
+from aios.agents.tools.pdf_query import (
+    download_pdf,
+    query_document,
+    search_documents,
+)
 from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
+from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +58,8 @@ class TaskDeps:
     anthropic_api_key: str
     context_hub: ContextHub | None = None
     context_loader: ContextLoader | None = None
+    pdf_service: PdfService | None = None
+    session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def create_task_agent(
@@ -124,6 +133,54 @@ def create_task_agent(
             content=content,
             agent_name="aios-task",
             user_id=ctx.deps.chat_id,
+        )
+
+    @agent.tool
+    async def ingest_pdf(ctx: RunContext[TaskDeps], url: str) -> str:
+        """Download a PDF from a URL, extract its text, and index it.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None or ctx.deps.session_factory is None:
+            return "PDF service is not configured."
+        return await download_pdf(ctx.deps.pdf_service, ctx.deps.session_factory, url)  # type: ignore[arg-type]
+
+    @agent.tool
+    async def search_pdfs(ctx: RunContext[TaskDeps], query: str, max_results: int = 5) -> str:
+        """Search across all indexed PDF documents by keyword.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None or ctx.deps.session_factory is None:
+            return "PDF service is not configured."
+        return await search_documents(
+            ctx.deps.pdf_service,
+            ctx.deps.session_factory,
+            query,
+            max_results,  # type: ignore[arg-type]
+        )
+
+    @agent.tool
+    async def ask_pdf(
+        ctx: RunContext[TaskDeps],
+        document_id: int,
+        question: str,
+        page_start: int = 1,
+        page_end: int = 20,
+    ) -> str:
+        """Get relevant pages from a PDF document to answer a question.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None or ctx.deps.session_factory is None:
+            return "PDF service is not configured."
+        return await query_document(
+            ctx.deps.pdf_service,
+            ctx.deps.session_factory,
+            document_id,
+            question,
+            page_start,
+            page_end,  # type: ignore[arg-type]
         )
 
     return agent

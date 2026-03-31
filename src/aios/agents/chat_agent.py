@@ -24,10 +24,17 @@ from aios.agents.identity import load_identity
 from aios.agents.tools.context_read import context_read
 from aios.agents.tools.context_write import context_write
 from aios.agents.tools.delegate_task import delegate_task
+from aios.agents.tools.pdf_query import (
+    download_pdf,
+    list_documents_tool,
+    query_document,
+    search_documents,
+)
 from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
 from aios.models.message import Message, MessageRole
+from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +61,7 @@ class ChatDeps:
     anthropic_api_key: str
     context_hub: ContextHub | None = None
     context_loader: ContextLoader | None = None
+    pdf_service: PdfService | None = None
 
 
 def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
@@ -129,6 +137,64 @@ def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
             agent_name="aios-chat",
             user_id=ctx.deps.chat_id,
         )
+
+    @agent.tool
+    async def ingest_pdf(ctx: RunContext[ChatDeps], url: str) -> str:
+        """Download a PDF from a URL, extract its text, and index it for search.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None:
+            return "PDF service is not configured."
+        return await download_pdf(ctx.deps.pdf_service, ctx.deps.session_factory, url)
+
+    @agent.tool
+    async def search_pdfs(ctx: RunContext[ChatDeps], query: str, max_results: int = 5) -> str:
+        """Search across all indexed PDF documents by keyword.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None:
+            return "PDF service is not configured."
+        return await search_documents(
+            ctx.deps.pdf_service, ctx.deps.session_factory, query, max_results
+        )
+
+    @agent.tool
+    async def ask_pdf(
+        ctx: RunContext[ChatDeps],
+        document_id: int,
+        question: str,
+        page_start: int = 1,
+        page_end: int = 20,
+    ) -> str:
+        """Get relevant pages from a PDF document to answer a question.
+
+        Use ingest_pdf first to download and index, then search_pdfs to find
+        the document ID, then ask_pdf to query specific pages.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None:
+            return "PDF service is not configured."
+        return await query_document(
+            ctx.deps.pdf_service,
+            ctx.deps.session_factory,
+            document_id,
+            question,
+            page_start,
+            page_end,
+        )
+
+    @agent.tool
+    async def list_pdfs(ctx: RunContext[ChatDeps]) -> str:
+        """List all indexed PDF documents.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.pdf_service is None:
+            return "PDF service is not configured."
+        return await list_documents_tool(ctx.deps.pdf_service, ctx.deps.session_factory)
 
     return agent
 
