@@ -15,7 +15,11 @@ from pydantic_ai import Agent, RunContext
 from aios.agents.budget import BudgetExceededError, BudgetTracker, UsageRecord
 from aios.agents.chat_agent import _format_search_results
 from aios.agents.identity import load_identity
+from aios.agents.tools.context_read import context_read
+from aios.agents.tools.context_write import context_write
 from aios.agents.tools.web_search import WebSearchResult, web_search
+from aios.context.hub import ContextHub
+from aios.context.loader import ContextLoader
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +49,8 @@ class TaskDeps:
     chat_id: int
     budget: BudgetTracker
     anthropic_api_key: str
+    context_hub: ContextHub | None = None
+    context_loader: ContextLoader | None = None
 
 
 def create_task_agent(
@@ -82,6 +88,43 @@ def create_task_agent(
         if not results:
             return "No search results found."
         return _format_search_results(results)
+
+    @agent.tool
+    async def read_context(ctx: RunContext[TaskDeps], path: str = "", depth: str = "L0") -> str:
+        """Read from the context hub knowledge store.
+
+        Use depth=L0 to scan all areas, L1 to read a folder's overview,
+        L2 to read a specific file.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.context_loader is None:
+            return "Context hub is not configured."
+        return context_read(
+            ctx.deps.context_loader,
+            path=path,
+            depth=depth,
+            conversation_id=str(ctx.deps.chat_id),
+        )
+
+    @agent.tool
+    async def write_context(ctx: RunContext[TaskDeps], path: str, content: str) -> str:
+        """Write a markdown file to the context hub.
+
+        Path must be under a writable folder (1-inbox/, 2-areas/, 3-projects/,
+        4-knowledge/, 5-archive/). 0-identity/ is read-only.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.context_hub is None:
+            return "Context hub is not configured."
+        return context_write(
+            ctx.deps.context_hub,
+            path=path,
+            content=content,
+            agent_name="aios-task",
+            user_id=ctx.deps.chat_id,
+        )
 
     return agent
 

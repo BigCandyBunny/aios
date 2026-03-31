@@ -21,8 +21,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aios.agents.identity import load_identity
+from aios.agents.tools.context_read import context_read
+from aios.agents.tools.context_write import context_write
 from aios.agents.tools.delegate_task import delegate_task
 from aios.agents.tools.web_search import WebSearchResult, web_search
+from aios.context.hub import ContextHub
+from aios.context.loader import ContextLoader
 from aios.models.message import Message, MessageRole
 
 logger = logging.getLogger(__name__)
@@ -48,6 +52,8 @@ class ChatDeps:
     chat_id: int
     session_factory: async_sessionmaker[AsyncSession]
     anthropic_api_key: str
+    context_hub: ContextHub | None = None
+    context_loader: ContextLoader | None = None
 
 
 def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
@@ -86,6 +92,43 @@ def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
         Author: Leif Naess
         """
         return delegate_task(task_description, ctx.deps.chat_id)
+
+    @agent.tool
+    async def read_context(ctx: RunContext[ChatDeps], path: str = "", depth: str = "L0") -> str:
+        """Read from the context hub knowledge store.
+
+        Use depth=L0 to scan all areas, L1 to read a folder's overview,
+        L2 to read a specific file. Start with L0, then drill down.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.context_loader is None:
+            return "Context hub is not configured."
+        return context_read(
+            ctx.deps.context_loader,
+            path=path,
+            depth=depth,
+            conversation_id=str(ctx.deps.chat_id),
+        )
+
+    @agent.tool
+    async def write_context(ctx: RunContext[ChatDeps], path: str, content: str) -> str:
+        """Write a markdown file to the context hub.
+
+        Path must be under a writable folder (1-inbox/, 2-areas/, 3-projects/,
+        4-knowledge/, 5-archive/). 0-identity/ is read-only.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.context_hub is None:
+            return "Context hub is not configured."
+        return context_write(
+            ctx.deps.context_hub,
+            path=path,
+            content=content,
+            agent_name="aios-chat",
+            user_id=ctx.deps.chat_id,
+        )
 
     return agent
 

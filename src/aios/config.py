@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     token_encryption_key: str = ""
     gmail_check_interval_seconds: int = 900
 
+    # Context Hub
+    context_hub_repo_url: str = ""
+    context_hub_local_path: str = "data/context-hub"
+
     # Webhooks
     webhook_secret: str = ""
 

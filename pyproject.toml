@@ -21,6 +21,7 @@ dependencies = [
     "python-telegram-bot>=22.0",
     "cryptography>=44.0",
     "pydantic-ai[anthropic]>=0.1",
+    "gitpython>=3.1",
 ]
 
 [project.optional-dependencies]
