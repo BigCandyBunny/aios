@@ -142,14 +142,14 @@ done
 
 # 4. Start Celery worker
 log "Starting Celery worker..."
-uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info \
+uv run celery -A aios.worker.celery_app:app worker --loglevel=info \
     > "$LOG_DIR/celery-worker.log" 2>&1 &
 echo $! > "$PID_DIR/celery-worker.pid"
 log "Celery worker started (PID $(cat "$PID_DIR/celery-worker.pid"))"
 
 # 5. Start Celery Beat
 log "Starting Celery Beat..."
-uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info \
+uv run celery -A aios.worker.celery_app:app beat --loglevel=info \
     > "$LOG_DIR/celery-beat.log" 2>&1 &
 echo $! > "$PID_DIR/celery-beat.pid"
 log "Celery Beat started (PID $(cat "$PID_DIR/celery-beat.pid"))"

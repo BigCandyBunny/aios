@@ -20,6 +20,7 @@ class TestCeleryApp:
         monkeypatch.setenv("POSTGRES_PASSWORD", "testpw")
         monkeypatch.setenv("REDIS_PASSWORD", "redispw")
         monkeypatch.setenv("REDIS_HOST", "redis.local")
+        monkeypatch.setenv("REDIS_PORT", "6379")
         settings = Settings()  # type: ignore[call-arg]
 
         app = create_celery_app(settings)

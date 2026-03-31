@@ -54,3 +54,9 @@ def get_celery_app() -> Celery:
 
 
 _celery_app: Celery | None = None
+
+# Module-level app instance for Celery CLI (-A aios.worker.celery_app:app)
+try:
+    app = get_celery_app()
+except Exception:
+    app = None  # type: ignore[assignment]

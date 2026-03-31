@@ -69,7 +69,7 @@ class TestSettings:
         monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
         monkeypatch.setenv("REDIS_PASSWORD", "")
 
-        settings = Settings()  # type: ignore[call-arg]
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
         assert settings.redis_url == "redis://localhost:6379/0"
 
@@ -78,7 +78,7 @@ class TestSettings:
         monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
         monkeypatch.delenv("AIOS_ENV", raising=False)
 
-        settings = Settings()  # type: ignore[call-arg]
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
         assert settings.postgres_host == "localhost"
         assert settings.postgres_port == 5434

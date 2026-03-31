@@ -45,10 +45,10 @@ make up
 uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
 
 # Terminal 3: Celery worker
-uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info
+uv run celery -A aios.worker.celery_app:app worker --loglevel=info
 
 # Terminal 4: Celery Beat (scheduled tasks)
-uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info
+uv run celery -A aios.worker.celery_app:app beat --loglevel=info
 
 # Terminal 5: Web UI (development)
 npm --prefix frontend run dev
