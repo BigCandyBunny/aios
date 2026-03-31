@@ -1,12 +1,13 @@
 # AIOS
 
-Agentic AI system with a three-layer architecture for processing tasks via internet interactions.
+Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, manages a knowledge store, triggers automations, and routes tasks to local LLMs for cost savings.
 
 ## Architecture
 
 - **Layer 1 — Scheduled Workflows:** Caddy reverse proxy, FastAPI webhook handler, Celery workers, workflow engine (Event → Nodes → Result). Celery Beat for scheduled tasks, Redis for message brokering, PostgreSQL for persistence.
-- **Layer 2 — Trigger-based AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, read-only database queries, task delegation.
-- **Layer 3 — GitHub Context Hub:** Markdown-based knowledge store with tiered context loading.
+- **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation.
+- **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail.
+- **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
 
 ## Quick Start
 
@@ -22,34 +23,52 @@ docker compose up -d
 uv run alembic upgrade head
 ```
 
+See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 8 phases.
+
 ### Gmail Authorization
 
 ```bash
-# On your Mac, open an SSH tunnel:
-ssh -L 8085:localhost:8085 user@vm-ip
+# On your local machine, open an SSH tunnel:
+ssh -L 8085:localhost:8085 user@server-ip
 
-# On the VM:
+# On the server:
 uv run python scripts/authorize_gmail.py
 ```
 
-## Development
+### Running the Full Stack
 
 ```bash
-uv sync --all-extras         # install all dependencies
-make test                    # run tests
-make check                   # format + lint + typecheck + test
-make up                      # start PostgreSQL + Redis
-make down                    # stop services
-make migrate                 # apply database migrations
+# Terminal 1: Infrastructure
+make up
+
+# Terminal 2: FastAPI
+uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
+
+# Terminal 3: Celery worker
+uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info
+
+# Terminal 4: Celery Beat (scheduled tasks)
+uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info
+
+# Terminal 5: Web UI (development)
+npm --prefix frontend run dev
+```
+
+### Smoke Test
+
+```bash
+uv run python scripts/smoke_test.py          # test both Gmail and Telegram
+uv run python scripts/smoke_test.py --gmail   # Gmail pipeline only
+uv run python scripts/smoke_test.py --telegram # Telegram agent only
 ```
 
 ## Tech Stack
 
-- Python 3.13+, FastAPI, Celery, Redis, PostgreSQL
-- Pydantic AI for agent orchestration, Anthropic Claude API
-- SQLAlchemy (async), Alembic, Pydantic
-- Docker Compose for infrastructure services
-- Caddy as reverse proxy with automatic HTTPS
+- **Backend:** Python 3.13+, FastAPI, Celery, Redis, PostgreSQL, SQLAlchemy (async), Alembic
+- **AI:** Pydantic AI, Anthropic Claude API (Haiku/Sonnet/Opus), Ollama (local LLMs)
+- **Frontend:** SvelteKit, TypeScript, Tailwind CSS
+- **Infrastructure:** Docker Compose, Caddy (HTTPS + reverse proxy)
+- **Integrations:** Gmail (OAuth2), Telegram Bot API, n8n (webhook triggers), DuckDuckGo (web search)
 
 ## Project Structure
 
@@ -57,33 +76,110 @@ make migrate                 # apply database migrations
 src/aios/
   config.py              # pydantic-settings configuration
   database.py            # async SQLAlchemy engine + sessions
-  models/                # ORM models (Event, Result, Message, ProcessedEmail)
-  api/                   # FastAPI app, health + webhook + Telegram routes
-  worker/                # Celery app, Beat schedule, tasks
-  workflows/             # Workflow engine, Gmail summary workflow
-  services/              # Gmail (OAuth2), Claude (summarization), Telegram
-  agents/                # Chat agent (Sonnet), Task agent (Opus, budget-capped)
-    tools/               # web_search, database_query, delegate_task
-identity/                # SOUL.md + TASK.md — agent personality and guidelines
+  models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk
+  api/
+    auth.py              # session-based authentication middleware
+    routes/
+      health.py          # GET /health, /ready, /api/status
+      auth.py            # POST /api/auth/login, /logout, GET /check
+      chat.py            # WebSocket /ws/chat, GET /api/chat/history
+      documents.py       # PDF management REST API
+      webhooks.py        # HMAC-validated webhook ingestion
+      telegram.py        # Telegram webhook → chat agent
+  worker/
+    celery_app.py        # Celery factory (lazy init)
+    beat_schedule.py     # 15-min Gmail check schedule
+    tasks/               # gmail, notify, agent_task
+  workflows/
+    engine.py            # WorkflowEngine — sequential node pipeline
+    base.py              # BaseNode, BaseWorkflow ABCs
+    gmail_workflow.py     # GmailFetch → Summarize → Notify
+  services/
+    gmail.py             # OAuth2, fetch unread, encrypted token storage
+    claude.py            # Summarization with optional ModelRouter
+    telegram.py          # Bot API client, user allowlist
+    pdf.py               # PyMuPDF extraction, indexing, search
+    n8n.py               # Webhook trigger, workflow listing
+    ollama.py            # OpenAI-compatible local LLM client
+    model_router.py      # Task-type routing, fallback, cost tracking
+  agents/
+    chat_agent.py        # Sonnet chat agent (Pydantic AI)
+    task_agent.py        # Opus task agent ($5 budget cap)
+    identity.py          # SOUL.md + TASK.md loader
+    budget.py            # Token counting, soft/hard caps
+    tools/
+      web_search.py      # DuckDuckGo HTML search
+      database_query.py  # Read-only SQL (SELECT only)
+      delegate_task.py   # Spawn task agent via Celery
+      context_read.py    # Tiered context hub reads (L0/L1/L2)
+      context_write.py   # Validated context hub writes
+      pdf_query.py       # Download, search, Q&A on PDFs
+      n8n_trigger.py     # Workflow registry + trigger
+  context/
+    hub.py               # Git clone/pull/push manager
+    loader.py            # Tiered loader with token budget
+frontend/                # SvelteKit + TypeScript + Tailwind CSS
+  src/routes/
+    +page.svelte         # Dashboard
+    chat/                # WebSocket chat with streaming
+    documents/           # PDF upload, search, Q&A
+    context/             # Context hub browser (placeholder)
+    settings/            # Settings + logout
+    login/               # Password authentication
+identity/
+  SOUL.md                # Agent personality and traits
+  TASK.md                # Agent capabilities and boundaries
+planning_docs/
+  aios_plan_V2.md        # Implementation plan (Phases 0-8)
+  prompt_injection_audit.md  # Security analysis and mitigations
+  user_guides/           # Customer Readiness Checklist
 ```
 
 ## Security
 
 See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 
-- Untrusted data (web results, task descriptions) wrapped in XML delimiters with anti-injection warnings
-- Conversation history uses structured message objects, not string concatenation
-- Webhook endpoints require HMAC-SHA256 or Telegram secret token validation
-- Agent database queries use a read-only PostgreSQL role
-- Telegram user allowlist enforced before any agent interaction
-- Budget enforcement: soft cap (80%), hard cap (100%), Anthropic dashboard backstop
-- OAuth tokens encrypted at rest with Fernet
+- **Auth:** Session-based web UI authentication, Telegram user allowlist, HMAC webhook validation
+- **Prompt injection:** Untrusted data wrapped in XML delimiters, structured message history, system prompt hardening
+- **Database:** Agent queries via read-only PostgreSQL role, parameterized only
+- **Budget:** Soft cap (80%), hard cap (100%), Anthropic dashboard backstop
+- **Credentials:** OAuth tokens encrypted at rest (Fernet), `.env` at `600` permissions
+- **Context hub:** `0-identity/` read-only for agents, write rate limits, commit audit trail
+- **PDF:** Size limits (50MB/500 pages), file hash deduplication, output delimiters
+- **n8n:** Workflow registry validation, local-network-only access
+- **Network:** Docker services bound to localhost, Caddy HTTPS, Tailscale VPN recommended
+
+## Model Routing
+
+Tasks are routed to the cheapest capable model via `.env` configuration:
+
+| Task | Default | Can route to local |
+|------|---------|-------------------|
+| Email summarization | `claude:haiku` | `ollama:qwen3:8b` |
+| Simple chat | `claude:sonnet` | `ollama:qwen3:32b` |
+| Complex chat | `claude:sonnet` | Keep on Claude |
+| Task agent | `claude:opus` | Keep on Claude |
+| PDF Q&A | `claude:haiku` | `ollama:qwen3:32b` |
+| Context scan | `claude:haiku` | `ollama:qwen3:8b` |
+
+Switching is a `.env` change — no code modification needed. Automatic fallback to Claude when Ollama is unavailable.
+
+## Development
+
+```bash
+uv sync --all-extras         # install all dependencies
+make test                    # run tests (225 tests)
+make check                   # format + lint + typecheck + test
+make up                      # start PostgreSQL + Redis
+make down                    # stop services
+make migrate                 # apply database migrations
+```
 
 ## Quality
 
 ```bash
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
-uv run pyright               # type check
-uv run pytest                # test
+uv run pyright               # type check (0 errors)
+uv run pytest                # 225 tests
 ```

@@ -1,0 +1,643 @@
+# AIOS Customer Readiness Checklist
+
+A step-by-step guide for deploying AIOS from scratch. Covers every phase of the system, from infrastructure prerequisites through full AI agent deployment with local LLM support.
+
+---
+
+## What is AIOS?
+
+AIOS is a personal agentic AI system that:
+
+- **Monitors your Gmail** and sends concise email summaries to Telegram
+- **Provides a conversational AI assistant** via Telegram and a web interface
+- **Delegates complex tasks** to a powerful AI agent (Opus) with budget controls
+- **Searches the web** and **queries PDF documents** on your behalf
+- **Manages a knowledge store** (Context Hub) that persists across conversations
+- **Triggers automation workflows** via n8n
+- **Routes tasks to local LLMs** for cost savings when GPU hardware is available
+
+---
+
+## Prerequisites
+
+### Hardware
+
+| Component | Minimum | Recommended |
+|-----------|---------|-------------|
+| Server/VM | 2 CPU cores, 4 GB RAM | 4+ cores, 8+ GB RAM |
+| Storage | 20 GB free | 50+ GB (for PDFs and database) |
+| GPU (optional) | 8 GB VRAM (for Ollama) | 96-128 GB unified memory (for 70B models) |
+| Network | Internet access | Static local IP, Tailscale VPN |
+
+### Software
+
+| Software | Version | Purpose |
+|----------|---------|---------|
+| Linux (Ubuntu recommended) | 22.04+ | Operating system |
+| Python | 3.13+ | Application runtime |
+| uv | Latest | Python package manager |
+| Docker + Docker Compose | Latest | PostgreSQL and Redis |
+| Node.js | 20+ | Frontend build (web UI) |
+| Git | 2.x | Version control, context hub |
+| Caddy | 2.x | Reverse proxy with HTTPS |
+
+### Accounts and API Keys
+
+| Service | What you need | Where to get it |
+|---------|--------------|-----------------|
+| Anthropic | API key (`sk-ant-...`) | console.anthropic.com |
+| Google Cloud | OAuth 2.0 Client ID (Desktop app) | console.cloud.google.com |
+| Telegram | Bot token | Talk to @BotFather on Telegram |
+| GitHub | Repository access (SSH key) | github.com |
+| n8n (optional) | Self-hosted instance | n8n.io |
+
+---
+
+## Phase 0: Project Foundation
+
+### What it does
+Sets up the project structure, database, Redis, and development tooling.
+
+### Checklist
+
+- [ ] **Clone the repository**
+  ```bash
+  git clone git@github.com:YOUR_ORG/aios.git
+  cd aios
+  ```
+
+- [ ] **Run the bootstrap script**
+  ```bash
+  bash scripts/bootstrap.sh
+  ```
+  This will:
+  - Create `.env` from `.env.example` with generated passwords
+  - Set file permissions (`chmod 600 .env`)
+  - Install Python dependencies via `uv sync`
+  - Start PostgreSQL and Redis via Docker Compose
+  - Run database migrations
+
+- [ ] **Verify infrastructure**
+  ```bash
+  docker compose ps          # PG and Redis should be "healthy"
+  make test                  # All tests should pass
+  ```
+
+- [ ] **Review .env file**
+  Open `.env` and verify:
+  - `POSTGRES_PASSWORD` — auto-generated, leave as-is
+  - `REDIS_PASSWORD` — auto-generated, leave as-is
+  - `POSTGRES_PORT` — default 5434 (change if conflicts)
+
+### Security notes
+- `.env` is gitignored and has `600` permissions
+- PostgreSQL and Redis are bound to `127.0.0.1` only (not exposed to network)
+- A read-only database role (`aios_readonly`) is created for agent queries
+
+---
+
+## Phase 1: Core Infrastructure
+
+### What it does
+Runs the FastAPI web server, Celery workers, workflow engine, and Caddy reverse proxy.
+
+### Checklist
+
+- [ ] **Start the FastAPI server**
+  ```bash
+  uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
+  ```
+
+- [ ] **Verify health endpoint**
+  ```bash
+  curl http://localhost:8000/health
+  # Expected: {"status": "ok"}
+  ```
+
+- [ ] **Start Celery worker** (separate terminal)
+  ```bash
+  uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info
+  ```
+
+- [ ] **Start Celery Beat** (separate terminal)
+  ```bash
+  uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info
+  ```
+
+- [ ] **Install and configure Caddy**
+  ```bash
+  sudo cp Caddyfile /etc/caddy/Caddyfile
+  sudo systemctl restart caddy
+  ```
+  Caddy provides automatic HTTPS and proxies to both FastAPI and the frontend.
+
+- [ ] **Configure webhook secret** in `.env`
+  ```
+  WEBHOOK_SECRET=your-random-secret-here
+  ```
+
+### Verification
+- `curl http://localhost:8000/health` returns `200`
+- Celery worker connects to Redis (check logs)
+- Celery Beat starts and shows schedule
+
+---
+
+## Phase 2: Gmail Workflow
+
+### What it does
+Periodically checks your Gmail for unread emails, summarizes them with Claude, and sends the summary to your Telegram.
+
+### Checklist
+
+- [ ] **Create Google Cloud project**
+  1. Go to console.cloud.google.com
+  2. Create a new project (e.g., "AIOS")
+  3. Enable the **Gmail API** (APIs & Services > Library)
+  4. Configure **OAuth consent screen** (External, add yourself as test user)
+  5. Create **OAuth 2.0 Client ID** (type: Desktop app)
+  6. Download the JSON file
+
+- [ ] **Place credentials**
+  ```bash
+  mkdir -p credentials
+  cp ~/Downloads/client_secret_*.json credentials/client_secret.json
+  ```
+
+- [ ] **Run Gmail authorization**
+  This requires a browser. If AIOS runs on a remote server:
+  ```bash
+  # On your local machine (Mac/PC), open SSH tunnel:
+  ssh -L 8085:localhost:8085 user@server-ip
+
+  # On the server:
+  uv run python scripts/authorize_gmail.py
+  ```
+  Visit the printed URL in your browser, grant access, and the token is saved.
+
+- [ ] **Create a Telegram bot**
+  1. Open Telegram, search for `@BotFather`
+  2. Send `/newbot`, follow the prompts
+  3. Copy the bot token
+
+- [ ] **Discover your Telegram user ID**
+  ```bash
+  uv run python scripts/smoke_test.py --telegram
+  ```
+  Send a message to your bot when prompted. The script prints your user ID.
+
+- [ ] **Update `.env`**
+  ```
+  ANTHROPIC_API_KEY=sk-ant-your-key-here
+  TELEGRAM_BOT_TOKEN=your-bot-token
+  TELEGRAM_ALLOWED_USER_IDS=your-user-id
+  GOOGLE_CLIENT_SECRET_PATH=credentials/client_secret.json
+  GMAIL_CHECK_INTERVAL_SECONDS=900
+  ```
+
+- [ ] **Run the smoke test**
+  ```bash
+  uv run python scripts/smoke_test.py --gmail
+  ```
+  You should receive an email summary in Telegram.
+
+### Security notes
+- Only users in `TELEGRAM_ALLOWED_USER_IDS` can interact with the bot
+- Email content is sent as a `user` message to Claude, never in the system prompt
+- System prompt includes anti-injection instruction
+- OAuth token is stored in `credentials/token.json` (gitignored, `600` permissions)
+- Optional: set `TOKEN_ENCRYPTION_KEY` in `.env` to encrypt the token at rest
+
+---
+
+## Phase 3: AI Agent Layer
+
+### What it does
+Enables conversational AI via Telegram. A lightweight chat agent (Sonnet) handles messages and can delegate complex tasks to a powerful task agent (Opus, $5 budget cap).
+
+### Checklist
+
+- [ ] **Verify identity files exist**
+  ```bash
+  ls identity/SOUL.md identity/TASK.md
+  ```
+  These define the agent's personality and capabilities. Edit them to customize.
+
+- [ ] **Test the chat agent via Telegram**
+  ```bash
+  uv run python scripts/smoke_test.py --telegram
+  ```
+  Send a message to your bot. The agent should respond.
+
+- [ ] **Test task delegation**
+  Send your bot a complex request like: "Research the current state of quantum computing and summarize the key developments."
+  The chat agent should delegate to the task agent and send results back.
+
+- [ ] **Set Anthropic budget backstop**
+  Go to console.anthropic.com > Settings > Billing
+  Set a monthly spend limit (e.g., $20) as a safety net.
+
+### Agent tools available
+| Tool | What it does |
+|------|-------------|
+| `search_web` | Search the web via DuckDuckGo |
+| `delegate_complex_task` | Delegate to the Opus task agent |
+| `read_context` | Read from the context hub (L0/L1/L2) |
+| `write_context` | Write to the context hub |
+| `ingest_pdf` | Download and index a PDF |
+| `search_pdfs` | Search across indexed PDFs |
+| `ask_pdf` | Q&A on a specific PDF |
+| `list_pdfs` | List all indexed documents |
+| `run_n8n_workflow` | Trigger an n8n automation |
+| `list_n8n` | List available n8n workflows |
+
+### Security notes
+- Chat agent uses Sonnet (cost-effective for conversation)
+- Task agent uses Opus with a $5 hard budget cap per task
+- Conversation history uses structured message objects (prevents prompt injection via history)
+- All tool outputs are wrapped in XML delimiters with anti-injection warnings
+- Database queries from agents use a read-only PostgreSQL role
+
+---
+
+## Phase 4: Context Hub
+
+### What it does
+Connects AIOS to a GitHub-hosted markdown knowledge store. Agents can read and write to it with tiered loading to minimize token usage.
+
+### Checklist
+
+- [ ] **Create the context hub repository**
+  Create a new GitHub repo (e.g., `your-org/aios-context`).
+
+- [ ] **Seed the hub structure**
+  The repository should have this folder structure:
+  ```
+  0-identity/     # Read-only for agents
+  1-inbox/        # Quick captures
+  2-areas/        # Ongoing domains (subfolders per area)
+  3-projects/     # Active deliverables
+  4-knowledge/    # Reference material
+  5-archive/      # Completed work
+  ```
+  Each folder needs `.abstract.md` (one line) and `.overview.md` (50-200 lines).
+
+- [ ] **Configure SSH access**
+  Ensure the server can push to the context hub repo:
+  ```bash
+  ssh -T git@github.com
+  # Should say: "Hi username! You've successfully authenticated..."
+  ```
+
+- [ ] **Update `.env`**
+  ```
+  CONTEXT_HUB_REPO_URL=git@github.com:your-org/aios-context.git
+  CONTEXT_HUB_LOCAL_PATH=data/context-hub
+  ```
+
+- [ ] **Verify access**
+  The agent's `read_context` tool should be able to scan the hub. Test via Telegram: "Scan my context hub areas."
+
+### How tiered loading works
+
+| Tier | What loads | Token cost | When used |
+|------|-----------|------------|-----------|
+| L0 | All `.abstract.md` files (one line each) | ~50-100 | Always first — lets agent decide what's relevant |
+| L1 | `.overview.md` for one folder | ~500-2000 | When agent needs more detail on an area |
+| L2 | A specific file in full | Up to 8000 | Only when actively working on something |
+
+### Security notes
+- `0-identity/` is read-only for agents
+- Writes limited to `1-inbox/`, `2-areas/`, `3-projects/`, `4-knowledge/`, `5-archive/`
+- Only markdown files under 10KB
+- Max 20 writes per hour
+- All agent commits include audit metadata (agent name, user ID, task ID)
+- Token budget: warn at 20,000 tokens, refuse at 40,000 per conversation
+
+---
+
+## Phase 5: PDF Document Tools
+
+### What it does
+Agents can download, index, search, and answer questions about PDF documents. Supports academic papers and business reports.
+
+### Checklist
+
+- [ ] **Create the documents directory**
+  ```bash
+  mkdir -p documents
+  ```
+  This directory is gitignored. PDFs are stored here after download.
+
+- [ ] **Test PDF ingestion via Telegram**
+  Send your bot: "Download and index this PDF: https://example.com/paper.pdf"
+
+- [ ] **Test document search**
+  Send: "Search my documents for thermodynamics"
+
+- [ ] **Test document Q&A**
+  Send: "What does document 1 say about heat exchangers on pages 5-10?"
+
+### How it works
+1. Agent downloads PDF from URL (or you upload via web UI)
+2. PyMuPDF extracts text page by page
+3. Text chunks stored in PostgreSQL with metadata
+4. Search uses PostgreSQL `ILIKE` across all chunks
+5. Q&A loads relevant pages and sends them (with your question) to Claude
+6. Duplicate PDFs detected by SHA-256 hash — not re-processed
+
+### Limits
+- Max file size: 50 MB
+- Max pages: 500
+- Q&A context: 8000 tokens per query
+- Search results: 10 matches max
+
+---
+
+## Phase 6: Web UI
+
+### What it does
+Browser-based interface for chatting with agents, managing documents, viewing system status, and browsing the context hub.
+
+### Checklist
+
+- [ ] **Install frontend dependencies**
+  ```bash
+  npm --prefix frontend install
+  ```
+
+- [ ] **Set admin password** in `.env`
+  ```
+  ADMIN_PASSWORD=your-secure-password
+  ```
+
+- [ ] **Start the frontend dev server**
+  ```bash
+  npm --prefix frontend run dev
+  ```
+  The UI is available at `http://localhost:5173`
+
+- [ ] **Start FastAPI** (if not already running)
+  ```bash
+  uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
+  ```
+
+- [ ] **Log in**
+  Open `http://localhost:5173` in your browser. Enter your admin password.
+
+- [ ] **Test the chat**
+  Go to `/chat`. Type a message. You should see a streaming response from the agent.
+
+### Pages
+
+| Page | URL | Description |
+|------|-----|-------------|
+| Dashboard | `/` | System health, document count, message stats |
+| Chat | `/chat` | Real-time conversation with the AI agent |
+| Documents | `/documents` | Upload, download, search, and browse PDFs |
+| Context | `/context` | Browse the context hub (placeholder) |
+| Settings | `/settings` | Logout (more settings in future) |
+
+### Production deployment
+For production, build the frontend and serve it statically:
+```bash
+npm --prefix frontend run build
+```
+Configure Caddy to serve the built assets and proxy API requests.
+
+### Security notes
+- Session-based authentication with admin password
+- HTTP-only cookies, `SameSite=strict`
+- CORS restricted to `http://localhost:5173` (dev) or your domain
+- WebSocket authentication checked on connect
+- Webhook and Telegram routes remain accessible without UI auth (they have their own validation)
+
+---
+
+## Phase 7: n8n Integration
+
+### What it does
+Agents can trigger n8n automation workflows as tools. AIOS initiates, n8n executes.
+
+### Checklist
+
+- [ ] **Set up n8n** (if not already running)
+  n8n should be accessible on your local network (e.g., `http://192.0.2.30:5678`).
+
+- [ ] **Create a test workflow in n8n**
+  1. Open n8n
+  2. Create a new workflow
+  3. Add a **Webhook** trigger node
+  4. Set the webhook path (e.g., `example-hello`)
+  5. Add a **Respond to Webhook** node that echoes the input
+  6. Activate the workflow
+
+- [ ] **Register the workflow**
+  Edit `4-knowledge/n8n-workflows.md` in your context hub:
+  ```markdown
+  ## your-workflow-name
+  - **webhook_path:** example-hello
+  - **description:** What this workflow does
+  - **inputs:** field1, field2
+  ```
+
+- [ ] **Update `.env`**
+  ```
+  N8N_BASE_URL=http://192.0.2.30:5678
+  N8N_API_KEY=your-n8n-api-key     # optional, needed for listing workflows
+  ```
+
+- [ ] **Test via Telegram**
+  Send: "List my n8n workflows"
+  Then: "Run the example-hello workflow with message 'test'"
+
+### Security notes
+- Workflow names are validated against the registry before triggering
+- Unknown workflow names are rejected
+- n8n should only be accessible on your local network (Tailscale recommended)
+- Output wrapped in `<n8n-result>` delimiters to prevent prompt injection
+
+---
+
+## Phase 8: Local LLM Support
+
+### What it does
+Routes low-complexity tasks to local Ollama models, reducing Claude API costs. Works immediately with Haiku (no local GPU needed) and scales to local 32B-70B models when hardware is available.
+
+### Checklist
+
+- [ ] **Immediate cost optimization (no GPU needed)**
+  Update `.env` to use Haiku for email summarization:
+  ```
+  MODEL_ROUTE_SUMMARIZE=claude:haiku
+  MODEL_ROUTE_PDF_QA=claude:haiku
+  MODEL_ROUTE_CONTEXT_SCAN=claude:haiku
+  ```
+  This cuts costs 25x for these tasks vs Sonnet.
+
+- [ ] **Set up Ollama** (when GPU hardware is available)
+  ```bash
+  # On your inference machine:
+  curl -fsSL https://ollama.com/install.sh | sh
+  ollama pull qwen3:8b           # For 8GB GPU
+  ollama pull qwen3:32b          # For 32GB+ GPU
+  ollama pull llama3.3:70b-instruct-q4_K_M  # For 96GB+ GPU
+  ```
+
+- [ ] **Configure Ollama endpoint** in `.env`
+  ```
+  OLLAMA_BASE_URL=http://192.0.2.16:11434
+  ```
+
+- [ ] **Route tasks to local models**
+  ```
+  MODEL_ROUTE_SUMMARIZE=ollama:qwen3:8b
+  MODEL_ROUTE_CONTEXT_SCAN=ollama:qwen3:8b
+  MODEL_ROUTE_CHAT_SIMPLE=ollama:qwen3:32b      # when 32B available
+  MODEL_ROUTE_PDF_QA=ollama:qwen3:32b            # when 32B available
+  ```
+
+- [ ] **Verify fallback works**
+  Stop Ollama, then trigger email summarization. It should fall back to Claude Haiku automatically.
+
+### Task routing reference
+
+| Task type | Default | Recommended local | Minimum VRAM |
+|-----------|---------|-------------------|-------------|
+| `MODEL_ROUTE_SUMMARIZE` | `claude:haiku` | `ollama:qwen3:8b` | 8 GB |
+| `MODEL_ROUTE_CHAT_SIMPLE` | `claude:sonnet` | `ollama:qwen3:32b` | 24 GB |
+| `MODEL_ROUTE_CHAT_COMPLEX` | `claude:sonnet` | Keep on Claude | N/A |
+| `MODEL_ROUTE_TASK` | `claude:opus` | Keep on Claude | N/A |
+| `MODEL_ROUTE_PDF_QA` | `claude:haiku` | `ollama:qwen3:32b` | 24 GB |
+| `MODEL_ROUTE_CONTEXT_SCAN` | `claude:haiku` | `ollama:qwen3:8b` | 8 GB |
+
+### Security notes
+- Ollama should only be accessible on your local network
+- Fallback to Claude is automatic — no data loss if Ollama goes down
+- Cost tracking reports per-backend usage via `ModelRouter.cost_tracker.summary()`
+
+---
+
+## Post-Deployment
+
+### Running the full stack
+
+```bash
+# Terminal 1: Infrastructure
+make up                          # Start PostgreSQL + Redis
+
+# Terminal 2: FastAPI
+uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
+
+# Terminal 3: Celery worker
+uv run celery -A aios.worker.celery_app:get_celery_app worker --loglevel=info
+
+# Terminal 4: Celery Beat
+uv run celery -A aios.worker.celery_app:get_celery_app beat --loglevel=info
+
+# Terminal 5: Frontend (development)
+npm --prefix frontend run dev
+```
+
+### Monitoring
+
+- **Health:** `GET /health` (liveness), `GET /ready` (readiness)
+- **System status:** `GET /api/status` (document count, messages, events)
+- **Budget tracking:** Available via `ModelRouter.cost_tracker.summary()` in code
+- **Logs:** All components log to stdout. Use `make logs` for Docker service logs.
+- **Context hub audit:** `git log` in the context hub repo shows all agent writes
+
+### Updating
+
+```bash
+git pull origin main
+uv sync --all-extras
+uv run alembic upgrade head      # Apply any new migrations
+npm --prefix frontend install    # Update frontend deps
+npm --prefix frontend run build  # Rebuild frontend
+# Restart all services
+```
+
+### Backup
+
+- **Database:** `pg_dump` the PostgreSQL database regularly
+- **Context hub:** Git repo on GitHub (already backed up)
+- **Credentials:** Back up `credentials/` directory securely (not in git)
+- **`.env`:** Back up securely (contains all secrets)
+
+---
+
+## Complete `.env` Reference
+
+```bash
+# Database
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5434
+POSTGRES_DB=aios
+POSTGRES_USER=aios
+POSTGRES_PASSWORD=                  # Generated by bootstrap
+
+# Redis
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_PASSWORD=                     # Generated by bootstrap
+
+# Anthropic
+ANTHROPIC_API_KEY=                  # From console.anthropic.com
+
+# Telegram
+TELEGRAM_BOT_TOKEN=                 # From @BotFather
+TELEGRAM_ALLOWED_USER_IDS=          # Comma-separated user IDs
+
+# Gmail
+GOOGLE_CLIENT_SECRET_PATH=credentials/client_secret.json
+GOOGLE_TOKEN_PATH=credentials/token.json
+TOKEN_ENCRYPTION_KEY=               # Optional: Fernet key for token encryption
+GMAIL_CHECK_INTERVAL_SECONDS=900    # 15 minutes
+
+# Context Hub
+CONTEXT_HUB_REPO_URL=              # git@github.com:org/repo.git
+CONTEXT_HUB_LOCAL_PATH=data/context-hub
+
+# Ollama (optional)
+OLLAMA_BASE_URL=                    # http://192.0.2.16:11434
+
+# Model routing
+MODEL_ROUTE_SUMMARIZE=claude:haiku
+MODEL_ROUTE_CHAT_SIMPLE=claude:sonnet
+MODEL_ROUTE_CHAT_COMPLEX=claude:sonnet
+MODEL_ROUTE_TASK=claude:opus
+MODEL_ROUTE_PDF_QA=claude:haiku
+MODEL_ROUTE_CONTEXT_SCAN=claude:haiku
+
+# n8n (optional)
+N8N_BASE_URL=                       # http://192.0.2.30:5678
+N8N_API_KEY=                        # For listing workflows
+N8N_WEBHOOK_TIMEOUT=30
+
+# Auth
+ADMIN_PASSWORD=                     # For web UI login
+
+# Webhooks
+WEBHOOK_SECRET=                     # For Telegram and generic webhooks
+
+# Application
+AIOS_ENV=development                # Set to "production" to hide /docs
+LOG_LEVEL=INFO
+```
+
+---
+
+## Troubleshooting
+
+| Problem | Solution |
+|---------|----------|
+| `uv sync` fails | Ensure Python 3.13+ is installed: `python3 --version` |
+| Docker containers won't start | Check ports aren't in use: `lsof -i :5434` and `lsof -i :6379` |
+| Gmail auth fails with redirect | Use SSH tunnel: `ssh -L 8085:localhost:8085 user@server` |
+| Telegram bot doesn't respond | Verify `TELEGRAM_ALLOWED_USER_IDS` contains your numeric user ID |
+| Claude returns 401 | Check `ANTHROPIC_API_KEY` — ensure no duplicate entries in `.env` |
+| Agent won't write to context hub | Verify SSH key has push access to the hub repo |
+| Ollama fallback not working | Check `OLLAMA_BASE_URL` is reachable: `curl http://host:11434/api/tags` |
+| Frontend shows blank page | Run `npm --prefix frontend install` then `npm --prefix frontend run dev` |
+| WebSocket chat disconnects | Ensure FastAPI is running on port 8000 before starting frontend |

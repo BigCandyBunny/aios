@@ -52,6 +52,17 @@ class Settings(BaseSettings):
     n8n_api_key: str = ""
     n8n_webhook_timeout: int = 30
 
+    # Ollama
+    ollama_base_url: str = ""
+
+    # Model routing — format: "provider:model" (e.g., "claude:haiku", "ollama:qwen3:8b")
+    model_route_summarize: str = "claude:haiku"
+    model_route_chat_simple: str = "claude:sonnet"
+    model_route_chat_complex: str = "claude:sonnet"
+    model_route_task: str = "claude:opus"
+    model_route_pdf_qa: str = "claude:haiku"
+    model_route_context_scan: str = "claude:haiku"
+
     # Auth
     admin_password: str = ""
 
