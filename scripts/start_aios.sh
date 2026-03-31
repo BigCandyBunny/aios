@@ -28,6 +28,14 @@ done
 
 log() { echo "[aios] $(date '+%H:%M:%S') $*"; }
 
+# Source .env so Docker Compose and subprocesses see the variables
+if [ -f "$PROJECT_DIR/.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "$PROJECT_DIR/.env"
+    set +a
+fi
+
 mkdir -p "$PID_DIR" "$LOG_DIR"
 
 stop_services() {
@@ -65,10 +73,33 @@ if [ ! -f .env ]; then
     exit 1
 fi
 
+# Generate missing passwords
+generate_password() {
+    python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+}
+
+if [ -z "${POSTGRES_PASSWORD:-}" ]; then
+    PG_PASS=$(generate_password)
+    sed -i "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=${PG_PASS}/" .env
+    export POSTGRES_PASSWORD="$PG_PASS"
+    log "Generated POSTGRES_PASSWORD"
+fi
+
+if [ -z "${REDIS_PASSWORD:-}" ]; then
+    REDIS_PASS=$(generate_password)
+    sed -i "s/^REDIS_PASSWORD=$/REDIS_PASSWORD=${REDIS_PASS}/" .env
+    export REDIS_PASSWORD="$REDIS_PASS"
+    log "Generated REDIS_PASSWORD"
+fi
+
 if [ ! -d .venv ]; then
     log "ERROR: Python venv not found. Run: uv sync --all-extras"
     exit 1
 fi
+
+# Stop any existing AIOS processes before starting fresh
+log "Stopping any existing AIOS services..."
+stop_services 2>/dev/null || true
 
 # 1. Start infrastructure
 log "Starting PostgreSQL and Redis..."
