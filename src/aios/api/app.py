@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 
 from aios.api.auth import AuthMiddleware
 from aios.api.dependencies import set_redis_client, set_session_factory
-from aios.api.routes import auth, chat, documents, health, telegram, webhooks
+from aios.api.routes import auth, chat, context, documents, health, telegram, webhooks
 from aios.config import Settings
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
@@ -95,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(chat.router)
     app.include_router(documents.router)
+    app.include_router(context.router)
     app.include_router(webhooks.router)
     app.include_router(telegram.router)
 

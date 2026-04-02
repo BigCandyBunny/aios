@@ -73,3 +73,21 @@ export async function downloadDocument(url: string): Promise<any> {
 export async function searchDocuments(query: string): Promise<any> {
 	return request(`/api/documents/search/${encodeURIComponent(query)}`);
 }
+
+export async function getContextList(path: string = ''): Promise<{ path: string; entries: string[] }> {
+	const params = path ? `?path=${encodeURIComponent(path)}` : '';
+	return request(`/api/context/list${params}`);
+}
+
+export async function getContextRead(
+	path: string = '',
+	depth: string = 'L0'
+): Promise<{ tier: string; path: string; content: string; token_estimate: number; warning: string | null }> {
+	const params = new URLSearchParams({ depth });
+	if (path) params.set('path', path);
+	return request(`/api/context/read?${params}`);
+}
+
+export async function getConfig(): Promise<any> {
+	return request('/api/context/config');
+}
