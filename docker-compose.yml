@@ -41,9 +41,105 @@ services:
       retries: 5
     restart: unless-stopped
 
+  app:
+    build: .
+    container_name: aios-app
+    command: ["api"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AIOS_ENV: ${AIOS_ENV:-production}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./credentials:/app/credentials:ro
+      - ./identity:/app/identity:ro
+      - aios_documents:/app/documents
+      - aios_context_hub:/app/data/context-hub
+      - aios_frontend_build:/app/frontend/build
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - aios
+    restart: unless-stopped
+
+  celery-worker:
+    build: .
+    container_name: aios-celery-worker
+    command: ["celery-worker"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - ./credentials:/app/credentials:ro
+      - ./identity:/app/identity:ro
+      - aios_documents:/app/documents
+      - aios_context_hub:/app/data/context-hub
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - aios
+    restart: unless-stopped
+
+  celery-beat:
+    build: .
+    container_name: aios-celery-beat
+    command: ["celery-beat"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - aios_beat_schedule:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - aios
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: aios-caddy
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.production:/etc/caddy/Caddyfile:ro
+      - aios_frontend_build:/srv/frontend:ro
+      - aios_caddy_data:/data
+      - aios_caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - aios
+    restart: unless-stopped
+
 volumes:
   aios_pgdata:
   aios_redisdata:
+  aios_documents:
+  aios_context_hub:
+  aios_beat_schedule:
+  aios_frontend_build:
+  aios_caddy_data:
+  aios_caddy_config:
 
 networks:
   aios:

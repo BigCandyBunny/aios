@@ -1,0 +1,48 @@
+{
+	admin off
+}
+
+# Set DOMAIN in .env (e.g., justresults.no or aios.tail12345.ts.net)
+{$DOMAIN:localhost} {
+	# API and WebSocket — proxy to FastAPI
+	@api path /api/* /ws/* /health /ready /webhooks/* /telegram/*
+	reverse_proxy @api app:8000
+
+	# Frontend — serve built static files
+	root * /srv/frontend
+	try_files {path} /index.html
+	file_server
+
+	# Security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Rate limiting for webhook endpoints
+	@webhooks path /webhooks/*
+	rate_limit @webhooks {
+		zone webhooks {
+			key {remote_host}
+			events 60
+			window 1m
+		}
+	}
+
+	# Rate limiting for health endpoints
+	@health_rate path /health /ready
+	rate_limit @health_rate {
+		zone health {
+			key {remote_host}
+			events 10
+			window 1m
+		}
+	}
+
+	log {
+		output stdout
+	}
+}
