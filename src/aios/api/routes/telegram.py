@@ -10,6 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
 from aios.api.dependencies import get_db_session_factory
+from aios.services.pdf import PdfService
 from aios.services.telegram import TelegramService
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,9 @@ async def telegram_webhook(
         chat_id=chat_id,
         session_factory=session_factory,
         anthropic_api_key=settings.anthropic_api_key,
+        context_hub=request.app.state.context_hub,
+        context_loader=request.app.state.context_loader,
+        pdf_service=PdfService(),
     )
 
     try:

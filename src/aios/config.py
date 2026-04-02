@@ -65,6 +65,7 @@ class Settings(BaseSettings):
 
     # Auth
     admin_password: str = ""
+    cors_origins: str = "http://localhost:5173"
 
     # Webhooks
     webhook_secret: str = ""

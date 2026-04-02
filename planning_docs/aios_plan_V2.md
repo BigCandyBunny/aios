@@ -337,6 +337,222 @@ All V1 security requirements remain in effect. V2 adds:
 
 ---
 
+## User Acceptance Testing (2026-03-31)
+
+Tests 1-10 passed. During testing, integration bugs were found and fixed (not yet committed):
+
+1. **ChatDeps wiring** — `context_hub`, `context_loader`, `pdf_service` not passed in `telegram.py`, `chat.py`, `smoke_test.py`
+2. **WebSocket auth** — Frontend never sent auth token; added handshake protocol
+3. **Database migrations** — No Alembic migration files existed; generated initial schema, added `psycopg2-binary`
+
+A plan-challenger critique then identified critical architectural and security issues (see below).
+
+---
+
+## Phase 9: Critical Fixes & Commit
+
+**Goal:** Address all critical/high issues found by plan-challenger audit and UAT, commit everything.
+
+### Critical Issues
+
+#### 9.1 Budget enforcement is decorative (Critical)
+- `task_agent.py:231` checks budget once before `agent.run()`, records usage once after
+- During multi-turn tool calls the $5 cap is never enforced mid-run
+- **Fix:** Add pydantic-ai `AfterModelRequestHookFunc` that checks cumulative cost after each API call and raises `BudgetExceededError` mid-run
+- **Files:** `src/aios/agents/task_agent.py`, `src/aios/agents/budget.py`
+
+#### 9.2 ModelRouter blocks the event loop (High)
+- `model_router.py:319` calls sync `anthropic.Anthropic.messages.create()` inside an `async def`
+- Blocks all concurrent WebSocket/HTTP requests under uvicorn
+- **Fix:** Replace `anthropic.Anthropic` with `anthropic.AsyncAnthropic`, `await` the call
+- **Files:** `src/aios/services/model_router.py`
+
+#### 9.3 ContextHub created per-request with no git locking (High)
+- `telegram.py:74-76` and `chat.py` create a new `ContextHub` on every request
+- Concurrent requests race on the same git repo; write rate limit resets per-instance (`hub.py:47`)
+- **Fix:** Create a singleton `ContextHub` instance at app startup (store on `app.state`), pass through to routes. Add `asyncio.Lock` for git operations.
+- **Files:** `src/aios/api/app.py`, `src/aios/api/routes/telegram.py`, `src/aios/api/routes/chat.py`, `src/aios/context/hub.py`
+
+#### 9.4 In-memory sessions with no expiry or persistence (High)
+- `auth.py:25` uses a process-local `dict`. No TTL. No persistence across restarts.
+- **Fix:** Move sessions to Redis (already initialized in `app.py:36`). Add TTL matching `SESSION_MAX_AGE` (7 days). Store session data as JSON with `SETEX`.
+- **Files:** `src/aios/api/auth.py`
+
+#### 9.5 CORS hardcoded to localhost:5173 (High)
+- `app.py:70` — breaks when frontend is served by Caddy in production
+- **Fix:** Add `cors_origins` setting to `config.py` (comma-separated, default `http://localhost:5173`)
+- **Files:** `src/aios/config.py`, `src/aios/api/app.py`
+
+#### 9.6 Auth cookie missing `secure=True` (Medium)
+- `routes/auth.py:51-57` — cookie transmitted over plain HTTP
+- **Fix:** Set `secure=True` when `AIOS_ENV != "development"`
+- **Files:** `src/aios/api/routes/auth.py`
+
+#### 9.7 `/api/auth/` prefix allowlist too broad (Low)
+- `auth.py:29` — any future route under `/api/auth/` is automatically public
+- **Fix:** Switch from prefix matching to exact path set
+- **Files:** `src/aios/api/auth.py`
+
+#### 9.8 No brute-force protection on login (Medium)
+- **Fix:** Per-IP counter with lockout after 5 failed attempts in 15 minutes, stored in Redis
+- **Files:** `src/aios/api/routes/auth.py`
+
+### Done When
+- All tests pass
+- Budget exceeded mid-run in a test with low cap ($0.01)
+- WebSocket chat stays connected and streams responses
+- Sessions survive FastAPI restart (stored in Redis)
+- ContextHub git operations don't race under concurrent requests
+- Re-run Tests 1, 3, 5, 6, 9 from `planning_docs/user_guides/user_test_plan.md`
+
+---
+
+## Phase 10: Containerize & Deploy
+
+**Goal:** Production deployment on Proxmox VM.
+
+### Files
+- **Create:** `Dockerfile`, `scripts/register_telegram_webhook.sh`, systemd unit file
+- **Modify:** `docker-compose.yml`, `Caddyfile`, `.env.example`
+
+### Design Decisions
+
+1. **Single Docker image** for FastAPI + Celery (different entrypoints via command override).
+
+2. **Frontend build:** `npm run build` stage in Dockerfile, serve static files via Caddy.
+
+3. **docker-compose.yml additions:**
+   - `app` service (FastAPI), `celery-worker`, `celery-beat`
+   - Volume mounts: `celerybeat-schedule` (SQLite persistence), `credentials/` (Gmail OAuth), `documents/` (PDF storage), `data/context-hub/` (git clone)
+   - `POSTGRES_HOST=postgres` in app service environment
+
+4. **Alembic migration** in startup entrypoint: `alembic upgrade head` before uvicorn starts.
+
+5. **Gmail OAuth strategy:** Pre-authorize locally with SSH tunnel (`scripts/authorize_gmail.py`), mount `credentials/token.json` into container. Document refresh token expiry recovery.
+
+6. **Telegram webhook registration** — `scripts/register_telegram_webhook.sh` so bot receives messages without polling.
+
+7. **Caddy production config** — Tailscale certs or real domain, proxy API + built frontend under same origin.
+
+8. **systemd service** for `docker compose up -d` with restart policy.
+
+9. **n8n** runs on separate VM (192.0.2.30), reachable over local network. Not in docker-compose.
+
+### Done When
+- `docker compose up -d` starts all services
+- `curl https://<domain>/health` returns ok
+- Telegram bot responds without smoke test running
+- Gmail OAuth token works from inside container
+- Alembic migrations run automatically on startup
+
+---
+
+## Phase 11: CI/CD
+
+**Goal:** Automated quality gates and deployment.
+
+### Files
+- **Create:** `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`
+
+### Design Decisions
+
+1. **CI workflow** — On PR: `ruff format --check`, `ruff check`, `pyright`, `pytest` (with PostgreSQL service container for integration tests).
+
+2. **Deploy workflow** — On merge to main: SSH to Proxmox VM, `git pull`, rebuild containers, run migrations, restart services.
+
+3. **Rollback procedure:** `docker compose down && git checkout <prev-tag> && docker compose up -d`
+
+### Done When
+- PRs blocked on failing CI
+- Merges to main trigger automatic deployment
+- Rollback tested and documented
+
+---
+
+## Phase 12: Frontend Completion
+
+**Goal:** Fill remaining UI gaps from Phase 6.
+
+### Files
+- **Create:** `src/aios/api/routes/context.py`
+- **Modify:** `frontend/src/routes/context/+page.svelte`, `frontend/src/routes/+page.svelte`, `frontend/src/routes/settings/+page.svelte`
+
+### Design Decisions
+
+1. **Context hub browser** — Tree navigation with L0/L1/L2 tier viewing, markdown rendering.
+   - REST endpoints: `GET /api/context/list?path=`, `GET /api/context/read?path=&depth=`
+   - Svelte components: folder tree, file viewer, breadcrumb navigation
+
+2. **Dashboard enhancements** — Activity feed (recent events/messages), budget usage display, email summary history.
+
+3. **Settings page** — Display model routing config, Telegram allowlist, budget limits. Read-only initially; editing via `.env` and restart.
+
+4. **Toast notifications** — Error/success feedback on async operations (upload, download, search).
+
+### Done When
+- Context hub browser navigates folders and displays markdown
+- Dashboard shows recent activity and budget usage
+- Settings page displays current configuration
+
+---
+
+## Phase 13: Model Router Integration
+
+**Goal:** Wire the existing `ModelRouter` into agent model selection so `.env` changes actually switch models.
+
+**Prerequisite:** Phase 9.2 (ModelRouter async fix)
+
+### Files
+- **Modify:** `src/aios/agents/chat_agent.py`, `src/aios/agents/task_agent.py`, `src/aios/workflows/gmail_workflow.py`, `src/aios/services/claude.py`
+
+### Design Decisions
+
+1. **Chat agent** — Replace hardcoded `claude-sonnet-4-20250514` with router-selected model based on task type.
+
+2. **Task agent** — Replace hardcoded `claude-opus-4-20250514` with router selection.
+
+3. **Gmail workflow** — Route summarization through `ModelRouter` instead of direct Claude call.
+
+4. **Complexity detection** — Simple heuristic (message length + keyword matching) to choose `CHAT_SIMPLE` vs `CHAT_COMPLEX` routing.
+
+### Done When
+- `MODEL_ROUTE_SUMMARIZE=claude:haiku` in `.env` → Gmail uses Haiku
+- `MODEL_ROUTE_CHAT_SIMPLE=ollama:qwen3:8b` → chat routes to Ollama
+- Stop Ollama → fallback to Claude confirmed
+- Switching a task from Claude to local is a `.env` change only
+
+---
+
+## Phase 14: Production Monitoring
+
+**Goal:** Observability for a deployed system.
+
+### Design Decisions
+
+1. **Structured JSON logging** — Replace Python logging format with JSON for machine parsing (e.g., `python-json-logger`).
+
+2. **Prometheus metrics** — Request latency, agent call count, budget usage, Ollama fallback rate (via `prometheus-fastapi-instrumentator` or custom).
+
+3. **Health dashboard** — Grafana board or simple custom page showing system health over time.
+
+4. **Alert integration** — Telegram notification on agent errors, budget threshold breaches, service degradation.
+
+### Done When
+- Logs are structured JSON, parseable by Loki or similar
+- Prometheus endpoint at `/metrics`
+- Alerts fire on budget threshold and agent errors
+
+---
+
+## Future (Summer 2026 — When GPU Hardware Arrives)
+
+- Pull 32B-70B Ollama models to DGX Spark or Apple Studio
+- Activate `ModelRouter` for local task routing (Phase 13 makes this a `.env` change)
+- Tune task-type routing based on quality observations
+- Expand context hub areas with real content
+
+---
+
 ## Verification
 
 After each phase, run:
@@ -353,3 +569,6 @@ Smoke tests:
 - Phase 6: Open browser, chat with agent, see streaming response.
 - Phase 7: Agent triggers an n8n workflow, result returned.
 - Phase 8: Email summarization runs on Haiku, router falls back to Claude when Ollama is down.
+- Phase 9: Budget enforced mid-run, sessions persist in Redis, no git races.
+- Phase 10: `docker compose up -d` starts everything, Telegram webhook works.
+- Phase 13: Model routing switches via `.env` change, Ollama fallback works.

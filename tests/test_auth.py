@@ -5,9 +5,11 @@ Author: Leif Naess
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 
 from aios.api.app import create_app
-from aios.api.auth import create_session, delete_session, verify_password
+from aios.api.auth import create_session, delete_session, validate_session, verify_password
+from aios.api.dependencies import set_redis_client
 from aios.config import Settings
 
 ADMIN_PASSWORD = "test-admin-password"
@@ -22,8 +24,26 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
 
 
 @pytest.fixture
-async def client(settings: Settings) -> AsyncClient:
-    """Create a test client."""
+async def redis() -> Redis:  # type: ignore[type-arg]
+    """Create an in-process Redis connection for tests.
+
+    Requires Redis running on localhost:6379 (from docker-compose).
+    """
+    r: Redis = Redis(host="localhost", port=6379, decode_responses=True)  # type: ignore[type-arg]
+    set_redis_client(r)
+    # Clean up any test keys before each test
+    async for key in r.scan_iter("aios:*"):
+        await r.delete(key)
+    yield r  # type: ignore[misc]
+    # Clean up after test
+    async for key in r.scan_iter("aios:*"):
+        await r.delete(key)
+    await r.aclose()
+
+
+@pytest.fixture
+async def client(settings: Settings, redis: Redis) -> AsyncClient:  # type: ignore[type-arg]
+    """Create a test client with Redis available."""
     app = create_app(settings)
     app.router.lifespan_context = None  # type: ignore[assignment]
     transport = ASGITransport(app=app)  # type: ignore[arg-type]
@@ -46,35 +66,32 @@ class TestPasswordVerification:
 
 
 class TestSessionManagement:
-    """Tests for session creation and validation.
+    """Tests for session creation and validation via Redis.
 
     Author: Leif Naess
     """
 
-    def test_create_and_validate(self) -> None:
+    @pytest.mark.anyio
+    async def test_create_and_validate(self, redis: Redis) -> None:  # type: ignore[type-arg]
         """Created session can be validated."""
-        from aios.api.auth import validate_session
-
-        token = create_session("admin")
-        session = validate_session(token)
+        token = await create_session("admin")
+        session = await validate_session(token)
 
         assert session is not None
         assert session["user_id"] == "admin"
 
-    def test_delete_session(self) -> None:
+    @pytest.mark.anyio
+    async def test_delete_session(self, redis: Redis) -> None:  # type: ignore[type-arg]
         """Deleted session is no longer valid."""
-        from aios.api.auth import validate_session
+        token = await create_session()
+        await delete_session(token)
 
-        token = create_session()
-        delete_session(token)
+        assert await validate_session(token) is None
 
-        assert validate_session(token) is None
-
-    def test_invalid_token(self) -> None:
+    @pytest.mark.anyio
+    async def test_invalid_token(self, redis: Redis) -> None:  # type: ignore[type-arg]
         """Non-existent token returns None."""
-        from aios.api.auth import validate_session
-
-        assert validate_session("nonexistent") is None
+        assert await validate_session("nonexistent") is None
 
 
 class TestAuthEndpoints:
@@ -162,5 +179,35 @@ class TestAuthMiddleware:
         response = await client.get(
             "/api/status",
             headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200
+
+
+class TestBruteForceProtection:
+    """Tests for login rate limiting.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_lockout_after_max_attempts(self, client: AsyncClient, redis: Redis) -> None:  # type: ignore[type-arg]
+        """Account locks after 5 failed attempts."""
+        for _ in range(5):
+            await client.post("/api/auth/login", json={"password": "wrong"})
+
+        response = await client.post("/api/auth/login", json={"password": "wrong"})
+        assert response.status_code == 429
+
+    @pytest.mark.anyio
+    async def test_successful_login_clears_counter(
+        self, client: AsyncClient, redis: Redis
+    ) -> None:  # type: ignore[type-arg]
+        """Successful login resets the failure counter."""
+        for _ in range(3):
+            await client.post("/api/auth/login", json={"password": "wrong"})
+
+        response = await client.post(
+            "/api/auth/login",
+            json={"password": ADMIN_PASSWORD},
         )
         assert response.status_code == 200

@@ -3,12 +3,15 @@
 Author: Leif Naess
 """
 
+from collections.abc import AsyncGenerator
+
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.asyncio import Redis
 
 from aios.api.app import create_app
 from aios.api.auth import create_session
-from aios.api.dependencies import set_session_factory
+from aios.api.dependencies import set_redis_client, set_session_factory
 from aios.config import Settings
 from aios.database import create_engine, create_session_factory
 from aios.models import Base
@@ -23,7 +26,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
 
 
 @pytest.fixture
-async def client(settings: Settings) -> AsyncClient:
+async def client(settings: Settings) -> AsyncGenerator[AsyncClient]:
     """Create authenticated test client with database."""
     app = create_app(settings)
     app.router.lifespan_context = None  # type: ignore[assignment]
@@ -35,13 +38,18 @@ async def client(settings: Settings) -> AsyncClient:
     factory = create_session_factory(engine)
     set_session_factory(factory)
 
-    token = create_session()
+    redis: Redis = Redis(host="localhost", port=6379, decode_responses=True)  # type: ignore[type-arg]
+    set_redis_client(redis)
+
+    token = await create_session()
     transport = ASGITransport(app=app)  # type: ignore[arg-type]
-    return AsyncClient(
+    client = AsyncClient(
         transport=transport,
         base_url="http://test",
         headers={"Authorization": f"Bearer {token}"},
     )
+    yield client  # type: ignore[misc]
+    await redis.aclose()
 
 
 class TestDocumentEndpoints:

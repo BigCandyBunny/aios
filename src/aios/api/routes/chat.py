@@ -10,6 +10,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from aios.api.auth import validate_session
 from aios.api.dependencies import get_db_session_factory
+from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
             return
 
         token = auth_msg.get("token", "")
-        session = validate_session(token)
+        session = await validate_session(token)
         if not session:
             await websocket.send_json({"type": "error", "text": "Invalid session"})
             await websocket.close(code=4001)
@@ -70,6 +71,9 @@ async def websocket_chat(websocket: WebSocket) -> None:
         chat_id=chat_id,
         session_factory=session_factory,
         anthropic_api_key=settings.anthropic_api_key,
+        context_hub=websocket.app.state.context_hub,
+        context_loader=websocket.app.state.context_loader,
+        pdf_service=PdfService(),
     )
 
     # Message loop
@@ -131,9 +135,4 @@ async def get_chat_history() -> dict[str, list[dict[str, str]]]:
         result = await session.execute(stmt)
         messages = list(reversed(result.scalars().all()))
 
-    return {
-        "messages": [
-            {"role": msg.role.value, "content": msg.content}
-            for msg in messages
-        ]
-    }
+    return {"messages": [{"role": msg.role.value, "content": msg.content} for msg in messages]}

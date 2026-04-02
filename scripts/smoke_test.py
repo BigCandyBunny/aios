@@ -286,11 +286,24 @@ async def test_telegram_agent(settings: Settings, chat_id: int) -> bool:
 
     session_factory: async_sessionmaker = create_session_factory(engine)
 
+    from aios.context.hub import ContextHub
+    from aios.context.loader import ContextLoader
+    from aios.services.pdf import PdfService
+
+    context_hub: ContextHub | None = None
+    context_loader: ContextLoader | None = None
+    if settings.context_hub_repo_url:
+        context_hub = ContextHub(settings.context_hub_repo_url, settings.context_hub_local_path)
+        context_loader = ContextLoader(context_hub)
+
     agent = create_chat_agent()
     deps = ChatDeps(
         chat_id=chat_id,
         session_factory=session_factory,
         anthropic_api_key=settings.anthropic_api_key,
+        context_hub=context_hub,
+        context_loader=context_loader,
+        pdf_service=PdfService(),
     )
 
     try:

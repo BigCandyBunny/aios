@@ -182,9 +182,7 @@ async def query_document(document_id: int, body: DocumentQueryRequest) -> dict[s
     if not chunks:
         return {"answer": "No text found for the specified pages."}
 
-    context = "\n\n".join(
-        f"--- Page {c.page_number} ---\n{c.content}" for c in chunks
-    )
+    context = "\n\n".join(f"--- Page {c.page_number} ---\n{c.content}" for c in chunks)
 
     return {
         "document_id": document_id,

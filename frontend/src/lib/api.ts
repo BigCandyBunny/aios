@@ -25,7 +25,7 @@ export async function login(password: string): Promise<{ token: string }> {
 	});
 }
 
-export async function checkAuth(): Promise<{ authenticated: boolean }> {
+export async function checkAuth(): Promise<{ authenticated: boolean; token: string }> {
 	return request('/api/auth/check');
 }
 

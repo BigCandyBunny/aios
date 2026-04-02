@@ -76,22 +76,18 @@ async def system_status() -> dict[str, Any]:
 
             # Document stats
             doc_count = await session.scalar(
-                select(func.count()).select_from(Document).where(
-                    Document.extraction_status == ExtractionStatus.COMPLETED
-                )
+                select(func.count())
+                .select_from(Document)
+                .where(Document.extraction_status == ExtractionStatus.COMPLETED)
             )
             status["documents"] = {"indexed": doc_count or 0}
 
             # Message stats
-            msg_count = await session.scalar(
-                select(func.count()).select_from(Message)
-            )
+            msg_count = await session.scalar(select(func.count()).select_from(Message))
             status["messages"] = {"total": msg_count or 0}
 
             # Event stats
-            event_count = await session.scalar(
-                select(func.count()).select_from(Event)
-            )
+            event_count = await session.scalar(select(func.count()).select_from(Event))
             status["events"] = {"total": event_count or 0}
 
     except Exception:

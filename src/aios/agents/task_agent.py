@@ -11,9 +11,15 @@ import os
 from dataclasses import dataclass
 
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.exceptions import UsageLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from aios.agents.budget import BudgetExceededError, BudgetTracker, UsageRecord
+from aios.agents.budget import (
+    BudgetExceededError,
+    BudgetTracker,
+    UsageRecord,
+    budget_to_usage_limits,
+)
 from aios.agents.chat_agent import _format_search_results
 from aios.agents.identity import load_identity
 from aios.agents.tools.context_read import context_read
@@ -227,9 +233,11 @@ async def run_task(
 
     prompt = _wrap_task_description(task_description)
 
+    usage_limits = budget_to_usage_limits(budget_usd, "claude-opus-4-20250514")
+
     try:
         budget.check_budget()
-        result = await agent.run(prompt, deps=deps)
+        result = await agent.run(prompt, deps=deps, usage_limits=usage_limits)
 
         if hasattr(result, "usage"):
             budget.record_usage(
@@ -248,7 +256,7 @@ async def run_task(
         )
         return response
 
-    except BudgetExceededError:
+    except (BudgetExceededError, UsageLimitExceeded):
         logger.warning("Task agent budget exceeded for chat_id=%d", chat_id)
         return (
             "I've reached my budget limit for this task. "

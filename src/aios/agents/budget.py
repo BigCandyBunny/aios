@@ -6,6 +6,8 @@ Author: Leif Naess
 import logging
 from dataclasses import dataclass, field
 
+from pydantic_ai.usage import UsageLimits
+
 logger = logging.getLogger(__name__)
 
 # Anthropic pricing per million tokens (as of 2025)
@@ -124,6 +126,25 @@ class BudgetTracker:
             f"${self.budget_usd:.2f} budget. Please wrap up your current work "
             f"and provide your final answer. Remaining budget: ${self.remaining_usd:.4f}."
         )
+
+
+def budget_to_usage_limits(budget_usd: float, model: str) -> UsageLimits:
+    """Convert a dollar budget to pydantic-ai UsageLimits for mid-run enforcement.
+
+    Uses output token pricing (the more expensive direction) for a conservative
+    estimate. This ensures the agent is stopped before exceeding the budget.
+
+    Author: Leif Naess
+    """
+    pricing = MODEL_PRICING.get(model, {"input": 15.0, "output": 75.0})
+    output_price_per_token = pricing["output"] / 1_000_000
+    max_output_tokens = (
+        int(budget_usd / output_price_per_token) if output_price_per_token > 0 else 100_000
+    )
+    return UsageLimits(
+        output_tokens_limit=max_output_tokens,
+        request_limit=100,
+    )
 
 
 class BudgetExceededError(Exception):

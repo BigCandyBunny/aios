@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { getChatHistory } from '$lib/api';
+	import { auth } from '$lib/stores/auth';
 
 	interface ChatMessage {
 		role: string;
@@ -12,6 +13,7 @@
 	let connectionStatus = $state<'connecting' | 'connected' | 'disconnected'>('connecting');
 	let messagesContainer: HTMLDivElement | undefined = $state();
 	let ws: WebSocket | null = null;
+	let authToken = $state('');
 
 	function scrollToBottom() {
 		if (messagesContainer) {
@@ -25,17 +27,22 @@
 		ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
 
 		ws.onopen = () => {
-			connectionStatus = 'connected';
+			ws?.send(JSON.stringify({ type: 'auth', token: authToken }));
 		};
 
 		ws.onmessage = (event) => {
 			try {
 				const data = JSON.parse(event.data);
-				if (data.type === 'message') {
+				if (data.type === 'auth_ok') {
+					connectionStatus = 'connected';
+				} else if (data.type === 'response') {
 					messages = [...messages, { role: 'assistant', content: data.text }];
 					scrollToBottom();
-				} else if (data.type === 'thinking') {
-					// Optionally show thinking indicator
+				} else if (data.type === 'status') {
+					// Thinking indicator — could show in UI
+				} else if (data.type === 'error') {
+					messages = [...messages, { role: 'assistant', content: `Error: ${data.text}` }];
+					scrollToBottom();
 				}
 			} catch {
 				// Handle non-JSON messages
@@ -69,6 +76,10 @@
 	}
 
 	onMount(() => {
+		const unsubAuth = auth.subscribe((a) => {
+			authToken = a.token;
+		});
+
 		getChatHistory()
 			.then((history) => {
 				messages = history.messages;
@@ -81,6 +92,7 @@
 		connectWebSocket();
 
 		return () => {
+			unsubAuth();
 			if (ws) ws.close();
 		};
 	});

@@ -3,6 +3,7 @@
 Author: Leif Naess
 """
 
+import asyncio
 import logging
 import time
 from pathlib import Path
@@ -45,6 +46,7 @@ class ContextHub:
         self._local_path = Path(local_path)
         self._repo: Repo | None = None
         self._write_timestamps: list[float] = []
+        self._git_lock = asyncio.Lock()
 
     @property
     def path(self) -> Path:

@@ -1,13 +1,14 @@
 """Session-based authentication for the web UI.
 
 Single admin password configured via ADMIN_PASSWORD in .env.
-No user registration — this is a personal system.
+Sessions stored in Redis with TTL for persistence across restarts.
 
 Author: Leif Naess
 """
 
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 from typing import Any
@@ -16,17 +17,26 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse
 
+from aios.api.dependencies import get_redis_client
+
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE_NAME = "aios_session"
 SESSION_MAX_AGE = 86400 * 7  # 7 days
-
-# In-memory session store — sufficient for a single-user system
-_sessions: dict[str, dict[str, Any]] = {}
+SESSION_PREFIX = "aios:session:"
 
 # Routes that don't require authentication
-PUBLIC_PATHS = {"/health", "/ready", "/docs", "/redoc", "/openapi.json"}
-PUBLIC_PREFIXES = ("/api/auth/", "/webhooks/", "/telegram/")
+PUBLIC_PATHS = {
+    "/health",
+    "/ready",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/check",
+}
+PUBLIC_PREFIXES = ("/webhooks/", "/telegram/")
 
 
 def _hash_password(password: str) -> str:
@@ -34,30 +44,43 @@ def _hash_password(password: str) -> str:
     return hashlib.sha256(password.encode()).hexdigest()
 
 
-def create_session(user_id: str = "admin") -> str:
-    """Create a new session and return the session token.
+async def create_session(user_id: str = "admin") -> str:
+    """Create a new session in Redis and return the session token.
 
     Author: Leif Naess
     """
     token = secrets.token_urlsafe(32)
-    _sessions[token] = {"user_id": user_id}
+    redis = get_redis_client()
+    if redis is not None:
+        data = json.dumps({"user_id": user_id})
+        await redis.setex(f"{SESSION_PREFIX}{token}", SESSION_MAX_AGE, data)
     return token
 
 
-def validate_session(token: str) -> dict[str, Any] | None:
-    """Validate a session token and return session data.
+async def validate_session(token: str) -> dict[str, Any] | None:
+    """Validate a session token via Redis and return session data.
 
     Author: Leif Naess
     """
-    return _sessions.get(token)
+    if not token:
+        return None
+    redis = get_redis_client()
+    if redis is None:
+        return None
+    data = await redis.get(f"{SESSION_PREFIX}{token}")
+    if data is None:
+        return None
+    return json.loads(data)  # type: ignore[no-any-return]
 
 
-def delete_session(token: str) -> None:
-    """Delete a session.
+async def delete_session(token: str) -> None:
+    """Delete a session from Redis.
 
     Author: Leif Naess
     """
-    _sessions.pop(token, None)
+    redis = get_redis_client()
+    if redis is not None:
+        await redis.delete(f"{SESSION_PREFIX}{token}")
 
 
 def verify_password(provided: str, configured: str) -> bool:
@@ -77,9 +100,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     Author: Leif Naess
     """
 
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         """Check authentication for protected routes.
 
         Author: Leif Naess
@@ -100,15 +121,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Check session cookie
         session_token = request.cookies.get(SESSION_COOKIE_NAME)
-        if session_token and validate_session(session_token):
-            request.state.user = validate_session(session_token)
-            return await call_next(request)
+        if session_token:
+            session = await validate_session(session_token)
+            if session:
+                request.state.user = session
+                return await call_next(request)
 
         # Check Authorization header (for API clients)
         auth_header = request.headers.get("authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
-            session = validate_session(token)
+            session = await validate_session(token)
             if session:
                 request.state.user = session
                 return await call_next(request)

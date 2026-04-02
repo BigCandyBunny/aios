@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { login } from '$lib/api';
-	import { auth } from '$lib/stores/auth';
+	import { auth, setToken } from '$lib/stores/auth';
 
 	let password = $state('');
 	let error = $state('');
@@ -13,8 +13,9 @@
 		loading = true;
 
 		try {
-			await login(password);
-			auth.set({ authenticated: true, checking: false });
+			const result = await login(password);
+			setToken(result.token);
+			auth.set({ authenticated: true, checking: false, token: result.token });
 			goto('/');
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Login failed';

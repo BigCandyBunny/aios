@@ -15,6 +15,8 @@ from aios.api.auth import AuthMiddleware
 from aios.api.dependencies import set_redis_client, set_session_factory
 from aios.api.routes import auth, chat, documents, health, telegram, webhooks
 from aios.config import Settings
+from aios.context.hub import ContextHub
+from aios.context.loader import ContextLoader
 from aios.database import create_engine, create_session_factory
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     set_redis_client(redis)
     logger.info("Redis client initialized")
+
+    # Context hub singleton
+    if settings.context_hub_repo_url:
+        hub = ContextHub(settings.context_hub_repo_url, settings.context_hub_local_path)
+        app.state.context_hub = hub
+        app.state.context_loader = ContextLoader(hub)
+        logger.info("Context hub initialized: %s", settings.context_hub_repo_url)
+    else:
+        app.state.context_hub = None
+        app.state.context_loader = None
 
     yield
 
@@ -64,10 +76,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
-    # CORS for frontend dev server
+    # CORS — configurable via CORS_ORIGINS env var (comma-separated)
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173"],
+        allow_origins=origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

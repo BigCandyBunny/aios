@@ -155,7 +155,7 @@ class ModelRouter:
         ollama_service: OllamaService | None = None,
         routes: dict[TaskType, str] | None = None,
     ) -> None:
-        self._anthropic_client = anthropic.Anthropic(api_key=anthropic_api_key)
+        self._anthropic_client = anthropic.AsyncAnthropic(api_key=anthropic_api_key)
         self._ollama = ollama_service
         self._routes = routes or {}
         self._cost_tracker = CostTracker()
@@ -316,7 +316,7 @@ class ModelRouter:
         if system:
             kwargs["system"] = system
 
-        response = self._anthropic_client.messages.create(**kwargs)
+        response = await self._anthropic_client.messages.create(**kwargs)
 
         text_blocks = [b.text for b in response.content if b.type == "text"]
         text = "\n".join(text_blocks)
