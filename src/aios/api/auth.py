@@ -29,6 +29,7 @@ SESSION_PREFIX = "aios:session:"
 PUBLIC_PATHS = {
     "/health",
     "/ready",
+    "/metrics",
     "/docs",
     "/redoc",
     "/openapi.json",

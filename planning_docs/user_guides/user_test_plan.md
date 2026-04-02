@@ -495,6 +495,209 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
 
 ---
 
+## Test 11: Redis Sessions (Phase 9)
+
+**What you're testing:** Sessions persist across FastAPI restarts and brute-force protection works.
+
+### Steps
+
+1. **Log in to the web UI** at `http://localhost:5173`
+
+2. **Restart FastAPI** (or `bash scripts/start_aios.sh --stop && bash scripts/start_aios.sh`)
+
+3. **Refresh the browser** — you should **still be logged in** (session persists in Redis).
+
+4. **Test brute-force protection:**
+   Log out, then attempt 6 logins with wrong passwords:
+   ```bash
+   for i in $(seq 1 6); do
+     curl -s -X POST http://localhost:8000/api/auth/login \
+       -H 'Content-Type: application/json' \
+       -d '{"password":"wrong"}' | python3 -c "import sys,json; print(json.load(sys.stdin))"
+   done
+   ```
+   **Expected:** First 5 return `401`, 6th returns `429 Too Many Requests`.
+
+5. **Wait 15 minutes** (or clear the Redis key):
+   ```bash
+   redis-cli DEL aios:login_attempt:127.0.0.1
+   ```
+   Then log in with the correct password — it should succeed.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Session lost on restart | Redis not running | Check `docker compose ps` |
+| No 429 after 5 attempts | Redis not connected | Check `REDIS_PASSWORD` in `.env` |
+
+---
+
+## Test 12: Prometheus Metrics (Phase 14)
+
+**What you're testing:** Metrics endpoint returns Prometheus-formatted data.
+
+### Steps
+
+1. **Check metrics endpoint:**
+   ```bash
+   curl http://localhost:8000/metrics | head -20
+   ```
+   **Expected:** Prometheus text format with `aios_` prefixed metrics.
+
+2. **Generate some traffic:**
+   ```bash
+   curl http://localhost:8000/health
+   curl http://localhost:8000/ready
+   ```
+
+3. **Verify request metrics appear:**
+   ```bash
+   curl -s http://localhost:8000/metrics | grep aios_http_requests_total
+   ```
+   **Expected:** Lines showing request counts for `/health` and `/ready` paths.
+
+4. **Verify agent metrics are registered:**
+   ```bash
+   curl -s http://localhost:8000/metrics | grep aios_agent
+   ```
+   **Expected:** `aios_agent_calls_total`, `aios_agent_errors_total`, `aios_agent_duration_seconds` metrics.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `/metrics` returns 401 | Auth middleware blocking | `/metrics` should be in PUBLIC_PATHS — restart FastAPI |
+| No `aios_` metrics | Metrics module not loaded | Check for import errors in FastAPI startup logs |
+
+---
+
+## Test 13: Structured Logging (Phase 14)
+
+**What you're testing:** JSON logging in production mode, human-readable in development.
+
+### Steps
+
+1. **Check current log format** in FastAPI logs:
+   - If `AIOS_ENV=development`: logs should be human-readable (`2026-04-02 [INFO] aios.api.app: ...`)
+   - If `AIOS_ENV=production` or `AIOS_ENV=test`: logs should be JSON (`{"timestamp": "...", "level": "INFO", ...}`)
+
+2. **Temporarily switch to production mode:**
+   Set `AIOS_ENV=production` in `.env`, restart FastAPI, and check logs.
+
+3. **Verify JSON output** — each log line should be parseable JSON:
+   ```bash
+   tail -1 tmp/logs/fastapi.log | python3 -m json.tool
+   ```
+   **Expected:** Valid JSON with `timestamp`, `level`, `logger`, and `message` fields.
+
+4. **Switch back** to `AIOS_ENV=development` and restart.
+
+---
+
+## Test 14: Context Hub Browser (Phase 12)
+
+**What you're testing:** Web UI context hub page navigates folders and displays content.
+
+### Steps
+
+1. **Open context hub page** at `http://localhost:5173/context`
+
+2. **Verify folder listing** — you should see the hub's top-level directories (`0-identity/`, `1-inbox/`, `2-areas/`, etc.)
+
+3. **Click "Scan Areas"** — the right panel should show L0 abstracts for all areas.
+
+4. **Click a directory** (e.g., `2-areas/`) — the folder tree should update with subfolders.
+
+5. **Click "Overview"** while in a subfolder — the right panel should show the L1 overview.
+
+6. **Click a `.md` file** — the right panel should show the full file content (L2).
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| "Context hub not configured" | Missing `CONTEXT_HUB_REPO_URL` | Set it in `.env`, restart FastAPI |
+| Empty folder listing | Clone failed | Check `data/context-hub/` exists, verify SSH key |
+| 503 error | App startup didn't initialize hub | Check FastAPI startup logs for context hub errors |
+
+---
+
+## Test 15: Settings Page (Phase 12)
+
+**What you're testing:** Settings page displays model routing and integration status.
+
+### Steps
+
+1. **Open settings** at `http://localhost:5173/settings`
+
+2. **Verify model routing table** — should show all 6 task types with their configured models.
+
+3. **Verify integration status** — badges should show:
+   - Context Hub: Connected (if configured)
+   - Ollama: Connected/Not configured
+   - n8n: Connected/Not configured
+
+4. **Verify environment** — should show current `AIOS_ENV` value.
+
+5. **Test logout** — click "Log out" and verify redirect to login page.
+
+---
+
+## Test 16: Docker Deployment (Phase 10)
+
+**What you're testing:** Full stack runs via Docker Compose.
+
+**Note:** This test requires stopping any locally running services first.
+
+### Steps
+
+1. **Stop local services:**
+   ```bash
+   bash scripts/start_aios.sh --stop
+   ```
+
+2. **Build and start Docker stack:**
+   ```bash
+   docker compose up -d --build
+   ```
+   **Expected:** All services start (postgres, redis, app, celery-worker, celery-beat, caddy).
+
+3. **Check service health:**
+   ```bash
+   docker compose ps
+   ```
+   **Expected:** All containers show "Up" or "healthy".
+
+4. **Verify API:**
+   ```bash
+   curl http://localhost:8000/health
+   ```
+   **Expected:** `{"status":"ok"}`
+
+5. **Verify metrics:**
+   ```bash
+   curl http://localhost:8000/metrics | head -5
+   ```
+
+6. **Stop Docker stack:**
+   ```bash
+   docker compose down
+   ```
+
+### Skip conditions
+If you don't have Docker configured for the full stack yet, skip this test. The development setup (`bash scripts/start_aios.sh`) is the primary workflow.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Build fails on frontend | Missing `package-lock.json` | Run `npm --prefix frontend install` first |
+| App can't connect to DB | `POSTGRES_HOST` wrong | Don't override in `.env` — docker-compose sets it |
+| Caddy 502 error | App not ready | Wait 30 seconds, check `docker compose logs app` |
+
+---
+
 ## Test Summary Checklist
 
 | # | Test | Status |
@@ -509,5 +712,11 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
 | 8 | Model routing | [ ] Pass / [ ] Fail |
 | 9 | Security verification | [ ] Pass / [ ] Fail |
 | 10 | End-to-end workflow | [ ] Pass / [ ] Fail |
+| 11 | Redis sessions + brute-force | [ ] Pass / [ ] Fail |
+| 12 | Prometheus metrics | [ ] Pass / [ ] Fail |
+| 13 | Structured logging | [ ] Pass / [ ] Fail |
+| 14 | Context hub browser (UI) | [ ] Pass / [ ] Fail |
+| 15 | Settings page (UI) | [ ] Pass / [ ] Fail |
+| 16 | Docker deployment | [ ] Pass / [ ] Fail / [ ] Skipped |
 
 **All tests passing = AIOS is fully operational.**

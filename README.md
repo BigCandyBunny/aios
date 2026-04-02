@@ -23,7 +23,7 @@ docker compose up -d
 uv run alembic upgrade head
 ```
 
-See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 8 phases.
+See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 14 phases.
 
 ### Gmail Authorization
 
@@ -38,20 +38,11 @@ uv run python scripts/authorize_gmail.py
 ### Running the Full Stack
 
 ```bash
-# Terminal 1: Infrastructure
-make up
+# Recommended — single command:
+bash scripts/start_aios.sh       # Starts everything, logs in tmp/logs/
 
-# Terminal 2: FastAPI
-uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
-
-# Terminal 3: Celery worker
-uv run celery -A aios.worker.celery_app:app worker --loglevel=info
-
-# Terminal 4: Celery Beat (scheduled tasks)
-uv run celery -A aios.worker.celery_app:app beat --loglevel=info
-
-# Terminal 5: Web UI (development)
-npm --prefix frontend run dev
+# Or via Docker (production):
+docker compose up -d --build     # Build and start all services
 ```
 
 ### Smoke Test
@@ -76,13 +67,17 @@ uv run python scripts/smoke_test.py --telegram # Telegram agent only
 src/aios/
   config.py              # pydantic-settings configuration
   database.py            # async SQLAlchemy engine + sessions
+  logging_config.py      # JSON (production) / human-readable (dev) logging
+  metrics.py             # Prometheus counters, histograms, info
   models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk
   api/
-    auth.py              # session-based authentication middleware
+    auth.py              # Redis-backed session auth middleware
+    metrics_middleware.py # HTTP request latency/count recording
     routes/
-      health.py          # GET /health, /ready, /api/status
-      auth.py            # POST /api/auth/login, /logout, GET /check
+      health.py          # GET /health, /ready, /api/status, /metrics
+      auth.py            # POST /api/auth/login, /logout, GET /check (brute-force protected)
       chat.py            # WebSocket /ws/chat, GET /api/chat/history
+      context.py         # GET /api/context/list, /read, /config
       documents.py       # PDF management REST API
       webhooks.py        # HMAC-validated webhook ingestion
       telegram.py        # Telegram webhook → chat agent
@@ -102,6 +97,7 @@ src/aios/
     n8n.py               # Webhook trigger, workflow listing
     ollama.py            # OpenAI-compatible local LLM client
     model_router.py      # Task-type routing, fallback, cost tracking
+    alerts.py            # Telegram alerts (rate-limited) for errors/budget/degradation
   agents/
     chat_agent.py        # Sonnet chat agent (Pydantic AI)
     task_agent.py        # Opus task agent ($5 budget cap)
@@ -123,31 +119,35 @@ frontend/                # SvelteKit + TypeScript + Tailwind CSS
     +page.svelte         # Dashboard
     chat/                # WebSocket chat with streaming
     documents/           # PDF upload, search, Q&A
-    context/             # Context hub browser (placeholder)
-    settings/            # Settings + logout
+    context/             # Context hub browser (folder tree, L0/L1/L2 viewer)
+    settings/            # Model routing, integration status, logout
     login/               # Password authentication
 identity/
   SOUL.md                # Agent personality and traits
   TASK.md                # Agent capabilities and boundaries
+deploy/
+  aios.service           # systemd unit for Docker Compose
+  DEPLOY.md              # Production deployment guide
 planning_docs/
-  aios_plan_V2.md        # Implementation plan (Phases 0-8)
+  aios_plan_V2.md        # Implementation plan (Phases 0-14)
   prompt_injection_audit.md  # Security analysis and mitigations
-  user_guides/           # Customer Readiness Checklist
+  user_guides/           # Customer Readiness Checklist, User Test Plan
 ```
 
 ## Security
 
 See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 
-- **Auth:** Session-based web UI authentication, Telegram user allowlist, HMAC webhook validation
+- **Auth:** Redis-backed sessions with TTL, login brute-force protection (5 attempts/IP/15 min), `secure` cookies in production
 - **Prompt injection:** Untrusted data wrapped in XML delimiters, structured message history, system prompt hardening
 - **Database:** Agent queries via read-only PostgreSQL role, parameterized only
-- **Budget:** Soft cap (80%), hard cap (100%), Anthropic dashboard backstop
+- **Budget:** Mid-run enforcement via pydantic-ai `UsageLimits`, soft cap (80%), hard cap (100%), Anthropic dashboard backstop
 - **Credentials:** OAuth tokens encrypted at rest (Fernet), `.env` at `600` permissions
-- **Context hub:** `0-identity/` read-only for agents, write rate limits, commit audit trail
+- **Context hub:** `0-identity/` read-only, write rate limits, singleton with `asyncio.Lock`, commit audit trail
 - **PDF:** Size limits (50MB/500 pages), file hash deduplication, output delimiters
 - **n8n:** Workflow registry validation, local-network-only access
 - **Network:** Docker services bound to localhost, Caddy HTTPS, Tailscale VPN recommended
+- **Monitoring:** Prometheus metrics at `/metrics`, structured JSON logging in production, Telegram alerts
 
 ## Model Routing
 
@@ -168,7 +168,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (225 tests)
+make test                    # run tests (261 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -181,5 +181,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors)
-uv run pytest                # 225 tests
+uv run pytest                # 261 tests
 ```

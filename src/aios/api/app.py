@@ -13,11 +13,13 @@ from redis.asyncio import Redis
 
 from aios.api.auth import AuthMiddleware
 from aios.api.dependencies import set_redis_client, set_session_factory
+from aios.api.metrics_middleware import MetricsMiddleware
 from aios.api.routes import auth, chat, context, documents, health, telegram, webhooks
 from aios.config import Settings
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
 from aios.database import create_engine, create_session_factory
+from aios.logging_config import setup_logging
 from aios.services.model_router import ModelRouter
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings is None:
         settings = Settings()  # type: ignore[call-arg]
 
+    json_logging = settings.aios_env != "development"
+    setup_logging(log_level=settings.log_level, json_output=json_logging)
+
     show_docs = settings.aios_env == "development"
 
     app = FastAPI(
@@ -90,6 +95,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Metrics middleware (must be outermost to capture all requests)
+    app.add_middleware(MetricsMiddleware)
 
     # Auth middleware (skips public routes)
     if settings.admin_password:

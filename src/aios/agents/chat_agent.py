@@ -38,6 +38,7 @@ from aios.agents.tools.pdf_query import (
 from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
+from aios.metrics import AGENT_CALLS, AGENT_ERRORS, AGENT_LATENCY
 from aios.models.message import Message, MessageRole
 from aios.services.model_router import ModelRouter, classify_complexity
 from aios.services.n8n import N8nService
@@ -325,6 +326,8 @@ async def handle_message(
 
     os.environ.setdefault("ANTHROPIC_API_KEY", deps.anthropic_api_key)
 
+    import time
+
     await save_message(deps.session_factory, deps.chat_id, MessageRole.USER, user_message)
 
     history = await load_conversation_history(deps.session_factory, deps.chat_id)
@@ -337,12 +340,20 @@ async def handle_message(
         task_type = classify_complexity(user_message)
         model_override = deps.model_router.get_pydantic_model_name(task_type)
 
-    result = await agent.run(
-        user_message,
-        deps=deps,
-        message_history=prior_history,
-        model=model_override,
-    )
+    start = time.perf_counter()
+    try:
+        result = await agent.run(
+            user_message,
+            deps=deps,
+            message_history=prior_history,
+            model=model_override,
+        )
+        AGENT_CALLS.labels(agent="chat", model=model_override or "default").inc()
+    except Exception:
+        AGENT_ERRORS.labels(agent="chat", error_type="run_error").inc()
+        raise
+    finally:
+        AGENT_LATENCY.labels(agent="chat").observe(time.perf_counter() - start)
 
     response_text = result.output
     await save_message(deps.session_factory, deps.chat_id, MessageRole.ASSISTANT, response_text)

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
 from aios.api.dependencies import get_db_session_factory
+from aios.metrics import TELEGRAM_MESSAGES
 from aios.services.pdf import PdfService
 from aios.services.telegram import TelegramService
 
@@ -88,7 +89,9 @@ async def telegram_webhook(
         )
         await telegram.send_message(chat_id=chat_id, text=response_text)
 
+        TELEGRAM_MESSAGES.labels(status="responded").inc()
         return {"status": "ok", "action": "responded", "chat_id": chat_id}
     except Exception:
         logger.exception("Error processing Telegram message from chat_id=%d", chat_id)
+        TELEGRAM_MESSAGES.labels(status="error").inc()
         return {"status": "error", "action": "agent_error", "chat_id": chat_id}

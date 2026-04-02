@@ -1,4 +1,4 @@
-"""Health check endpoints.
+"""Health check and metrics endpoints.
 
 Author: Leif Naess
 """
@@ -7,6 +7,8 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter
+from fastapi.responses import PlainTextResponse
+from prometheus_client import generate_latest
 from sqlalchemy import func, select, text
 
 from aios.api.dependencies import get_db_session, get_db_session_factory, get_redis_client
@@ -95,3 +97,12 @@ async def system_status() -> dict[str, Any]:
         status["error"] = "Failed to query database"
 
     return status
+
+
+@router.get("/metrics", response_class=PlainTextResponse)
+async def metrics() -> str:
+    """Prometheus metrics endpoint.
+
+    Author: Leif Naess
+    """
+    return generate_latest().decode("utf-8")

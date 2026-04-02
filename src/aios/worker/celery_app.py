@@ -8,6 +8,7 @@ import logging
 from celery import Celery
 
 from aios.config import Settings
+from aios.logging_config import setup_logging
 from aios.worker.beat_schedule import get_beat_schedule
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,9 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
     """
     if settings is None:
         settings = Settings()  # type: ignore[call-arg]
+
+    json_logging = settings.aios_env != "development"
+    setup_logging(log_level=settings.log_level, json_output=json_logging)
 
     app = Celery("aios")
 

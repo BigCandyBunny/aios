@@ -401,11 +401,11 @@ Browser-based interface for chatting with agents, managing documents, viewing sy
 
 | Page | URL | Description |
 |------|-----|-------------|
-| Dashboard | `/` | System health, document count, message stats |
+| Dashboard | `/` | System health, stats cards, recent messages |
 | Chat | `/chat` | Real-time conversation with the AI agent |
 | Documents | `/documents` | Upload, download, search, and browse PDFs |
-| Context | `/context` | Browse the context hub (placeholder) |
-| Settings | `/settings` | Logout (more settings in future) |
+| Context | `/context` | Browse the context hub (folder tree, L0/L1/L2 viewing) |
+| Settings | `/settings` | Model routing, integration status, environment, logout |
 
 ### Production deployment
 For production, build the frontend and serve it statically:
@@ -415,10 +415,11 @@ npm --prefix frontend run build
 Configure Caddy to serve the built assets and proxy API requests.
 
 ### Security notes
-- Session-based authentication with admin password
-- HTTP-only cookies, `SameSite=strict`
-- CORS restricted to `http://localhost:5173` (dev) or your domain
-- WebSocket authentication checked on connect
+- Session-based authentication stored in Redis with 7-day TTL
+- HTTP-only cookies, `SameSite=strict`, `secure=True` in production
+- CORS configurable via `CORS_ORIGINS` env var (default: `http://localhost:5173`)
+- WebSocket authentication checked on connect (token-based handshake)
+- Login brute-force protection: 5 attempts per IP, 15-minute lockout
 - Webhook and Telegram routes remain accessible without UI auth (they have their own validation)
 
 ---
@@ -527,45 +528,103 @@ Routes low-complexity tasks to local Ollama models, reducing Claude API costs. W
 
 ---
 
+## Phase 9-14: Production Hardening, Deployment, and Monitoring
+
+These phases were completed post-UAT based on a security audit. They are included in the codebase — no additional setup steps required unless deploying to Docker.
+
+### Phase 9: Security Hardening (Automatic)
+
+The following are built into the application:
+- Budget enforcement mid-run via pydantic-ai `UsageLimits` (task agent stops before exceeding $5)
+- Redis-backed sessions with 7-day TTL (survive restarts, support multi-worker)
+- Login brute-force protection (5 attempts per IP, 15-minute lockout)
+- Auth cookie `secure=True` in production
+- CORS origins configurable via `CORS_ORIGINS` env var
+- ContextHub singleton with `asyncio.Lock` (no git race conditions)
+
+### Phase 10: Docker Deployment (Optional)
+
+For production deployment via Docker:
+
+- [ ] **Review `deploy/DEPLOY.md`** for full instructions
+- [ ] **Set production `.env` values**
+  ```
+  AIOS_ENV=production
+  DOMAIN=justresults.no
+  CORS_ORIGINS=https://justresults.no
+  ```
+- [ ] **Build and start**
+  ```bash
+  docker compose up -d --build
+  ```
+- [ ] **Register Telegram webhook**
+  ```bash
+  bash scripts/register_telegram_webhook.sh https://justresults.no
+  ```
+- [ ] **Install systemd service** (optional)
+  ```bash
+  sudo cp deploy/aios.service /etc/systemd/system/
+  sudo systemctl enable --now aios
+  ```
+
+### Phase 11: CI/CD (Automatic)
+
+GitHub Actions workflows are included:
+- **CI** (`.github/workflows/ci.yml`) — lint, type check, test on every PR and push
+- **Deploy** (`.github/workflows/deploy.yml`) — SSH deploy on merge to main (requires `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` secrets in GitHub)
+
+### Phase 12: Frontend Completion (Automatic)
+
+All UI pages are functional:
+- Dashboard with stats cards and recent messages
+- Context hub browser with folder tree and L0/L1/L2 viewing
+- Settings page with model routing table and integration status
+- Configuration endpoint at `GET /api/context/config`
+
+### Phase 13: Model Router Integration (Automatic)
+
+Model routing is wired into all agents:
+- Chat agent selects model per-message based on complexity classification
+- Task agent resolves model and pricing from router
+- Gmail workflow routes summarization through `ModelRouter`
+- Switching models is a `.env` change — no code modifications needed
+
+### Phase 14: Production Monitoring (Automatic)
+
+- **Structured logging:** JSON format in production (parseable by Loki/ELK), human-readable in development
+- **Prometheus metrics:** Available at `GET /metrics` (public endpoint)
+  - HTTP request latency and count
+  - Agent calls, errors, and duration
+  - Model routing decisions and fallbacks
+  - Telegram message counts
+- **Telegram alerts:** `AlertService` sends notifications on agent errors, budget thresholds, and service degradation (rate-limited to prevent spam)
+
+---
+
 ## Post-Deployment
 
 ### Running the full stack
 
+**Recommended — single command:**
 ```bash
-# Recommended — single command:
-make start                       # Starts everything, logs in tmp/logs/
-
-# Stop:
-make stop                        # Graceful shutdown of all services
-
-# Smoke test:
-make smoke                       # Test Gmail and Telegram pipelines
+bash scripts/start_aios.sh       # Starts everything, logs in tmp/logs/
+bash scripts/start_aios.sh --stop  # Graceful shutdown
 ```
 
-Or start services individually in separate terminals:
+**Docker deployment:**
 ```bash
-# Terminal 1: Infrastructure
-make up                          # Start PostgreSQL + Redis
-
-# Terminal 2: FastAPI
-uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
-
-# Terminal 3: Celery worker
-uv run celery -A aios.worker.celery_app:app worker --loglevel=info
-
-# Terminal 4: Celery Beat
-uv run celery -A aios.worker.celery_app:app beat --loglevel=info
-
-# Terminal 5: Frontend (development)
-npm --prefix frontend run dev
+docker compose up -d --build     # Build and start all services
+docker compose logs -f           # View logs
+docker compose down              # Stop all services
 ```
 
 ### Monitoring
 
 - **Health:** `GET /health` (liveness), `GET /ready` (readiness)
 - **System status:** `GET /api/status` (document count, messages, events)
-- **Budget tracking:** Available via `ModelRouter.cost_tracker.summary()` in code
-- **Logs:** `tmp/logs/` (FastAPI, Celery, frontend). Use `make logs` for Docker service logs.
+- **Prometheus:** `GET /metrics` (request latency, agent calls, budget, routing)
+- **Logs:** JSON in production (stdout), `tmp/logs/` in development
+- **Alerts:** Telegram notifications for errors and budget thresholds
 - **Context hub audit:** `git log` in the context hub repo shows all agent writes
 
 ### Updating
@@ -642,8 +701,14 @@ ADMIN_PASSWORD=                     # For web UI login
 # Webhooks
 WEBHOOK_SECRET=                     # For Telegram and generic webhooks
 
+# CORS (comma-separated origins for production)
+CORS_ORIGINS=http://localhost:5173  # Add production domain
+
+# Domain (used by Caddy for HTTPS)
+DOMAIN=localhost                    # Set to your domain in production
+
 # Application
-AIOS_ENV=development                # Set to "production" to hide /docs
+AIOS_ENV=development                # Set to "production" for JSON logs, secure cookies
 LOG_LEVEL=INFO
 ```
 
@@ -662,3 +727,7 @@ LOG_LEVEL=INFO
 | Ollama fallback not working | Check `OLLAMA_BASE_URL` is reachable: `curl http://host:11434/api/tags` |
 | Frontend shows blank page | Run `npm --prefix frontend install` then `npm --prefix frontend run dev` |
 | WebSocket chat disconnects | Ensure FastAPI is running on port 8000 before starting frontend |
+| Login returns 429 | Too many failed attempts — wait 15 minutes or clear Redis key `aios:login_attempt:*` |
+| `/metrics` returns empty | Metrics populate after first request — hit `/health` first |
+| Docker app can't reach database | Ensure `POSTGRES_HOST` is not overridden in `.env` — docker-compose sets it to `postgres` |
+| Caddy returns 502 | App container not ready yet — check `docker compose logs app` |
