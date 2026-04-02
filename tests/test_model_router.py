@@ -4,7 +4,7 @@ Author: Leif Naess
 """
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -169,6 +169,73 @@ class TestModelRouterRouting:
         provider, model = router.get_route(TaskType.SUMMARIZE)
         assert provider == "ollama"
         assert model == "qwen3:8b"
+
+
+class TestModelRouterComplete:
+    """Tests for ModelRouter.complete() async calls.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_claude_route_calls_async_client(self) -> None:
+        """Claude route uses AsyncAnthropic and awaits the response."""
+        mock_response = MagicMock()
+        mock_response.content = [MagicMock(type="text", text="Hello from Claude")]
+        mock_response.usage.input_tokens = 100
+        mock_response.usage.output_tokens = 50
+
+        router = ModelRouter(
+            anthropic_api_key="test-key",
+            routes={TaskType.SUMMARIZE: "claude:haiku"},
+        )
+
+        with patch.object(
+            router._anthropic_client.messages, "create", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_response
+
+            result = await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "Summarize this"}],
+                max_tokens=256,
+            )
+
+        assert result.provider == "claude"
+        assert result.text == "Hello from Claude"
+        assert result.input_tokens == 100
+        assert result.output_tokens == 50
+        mock_create.assert_awaited_once()
+
+    @pytest.mark.anyio
+    async def test_ollama_fallback_to_claude(self) -> None:
+        """Ollama unavailability triggers Claude fallback."""
+        mock_response = MagicMock()
+        mock_response.content = [MagicMock(type="text", text="Fallback")]
+        mock_response.usage.input_tokens = 50
+        mock_response.usage.output_tokens = 25
+
+        mock_ollama = MagicMock(spec=OllamaService)
+        mock_ollama.health_check = AsyncMock(return_value=False)
+
+        router = ModelRouter(
+            anthropic_api_key="test-key",
+            ollama_service=mock_ollama,
+            routes={TaskType.SUMMARIZE: "ollama:qwen3:8b"},
+        )
+
+        with patch.object(
+            router._anthropic_client.messages, "create", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_response
+
+            result = await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "test"}],
+            )
+
+        assert result.provider == "claude"
+        assert result.fallback_used is True
 
 
 class TestOllamaService:

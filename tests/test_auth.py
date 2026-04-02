@@ -114,6 +114,20 @@ class TestAuthEndpoints:
         assert "token" in data
 
     @pytest.mark.anyio
+    async def test_login_sets_cookie_flags(self, client: AsyncClient) -> None:
+        """Login cookie has httponly and samesite=strict flags."""
+        response = await client.post(
+            "/api/auth/login",
+            json={"password": ADMIN_PASSWORD},
+        )
+
+        cookie_header = response.headers.get("set-cookie", "")
+        assert "httponly" in cookie_header.lower()
+        assert "samesite=strict" in cookie_header.lower()
+        # In test env (AIOS_ENV=test), secure flag is set (not "development")
+        assert "secure" in cookie_header.lower()
+
+    @pytest.mark.anyio
     async def test_login_wrong_password(self, client: AsyncClient) -> None:
         """Invalid password returns 401."""
         response = await client.post(

@@ -92,3 +92,23 @@ class TestSettings:
 
         with pytest.raises(ValidationError):
             Settings(_env_file=None)  # type: ignore[call-arg]
+
+    def test_cors_origins_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """CORS origins defaults to localhost:5173."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        assert settings.cors_origins == "http://localhost:5173"
+
+    def test_cors_origins_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """CORS origins can be set via environment variable."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.setenv("CORS_ORIGINS", "https://justresults.no,https://app.example.com")
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        origins = [o.strip() for o in settings.cors_origins.split(",")]
+        assert len(origins) == 2
+        assert "https://justresults.no" in origins
+        assert "https://app.example.com" in origins

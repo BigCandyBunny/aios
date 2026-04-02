@@ -14,9 +14,11 @@ AIOS is an agentic AI system with a three-layer architecture for processing task
 ## Tech Stack
 
 - Python 3.13+, FastAPI, Celery, Redis, PostgreSQL, Pydantic
-- Docker Compose for services
-- Caddy as reverse proxy
+- Docker Compose for all services (postgres, redis, app, celery-worker, celery-beat, caddy)
+- Caddy as reverse proxy (HTTPS, rate limiting, static frontend serving)
+- SvelteKit + TypeScript frontend (adapter-static, SPA mode)
 - Agent identity loaded from markdown files (`SOUL.md`, `TASK.md`)
+- GitHub Actions CI/CD (`.github/workflows/ci.yml`, `.github/workflows/deploy.yml`)
 
 ## Build & Run Commands
 
@@ -27,7 +29,11 @@ uv run ruff check . --fix      # lint
 uv run pyright                 # type check
 uv run pytest                  # run all tests
 uv run pytest tests/path.py::test_name  # single test
+bash scripts/start_aios.sh    # start all services (single terminal)
+docker compose up -d --build   # production deployment
 ```
+
+Tests require Redis running on localhost:6379 (started by `make up` or `docker compose up -d`).
 
 ## Security
 
@@ -40,6 +46,12 @@ This project handles untrusted external input (emails, Telegram messages, web co
 - Database queries from agents use a read-only PostgreSQL role (`aios_readonly`)
 - Telegram user allowlist must be checked before any agent interaction or API spend
 - OAuth tokens encrypted at rest when `TOKEN_ENCRYPTION_KEY` is configured
+- Sessions stored in Redis with TTL (not in-memory) — survive restarts, support multi-worker
+- Auth cookie uses `secure=True` in production (`AIOS_ENV != "development"`)
+- Login brute-force protection: 5 attempts per IP, 15-minute lockout via Redis
+- Auth middleware uses exact path matching for public routes (no prefix wildcards on `/api/auth/`)
+- Task agent budget enforced mid-run via pydantic-ai `UsageLimits` (not just before/after)
+- ContextHub is a singleton with `asyncio.Lock` — no git race conditions on concurrent requests
 
 See `planning_docs/aios_plan_V1.md` (Security section) for per-phase requirements and `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 
@@ -55,4 +67,16 @@ Use `anyio` fixtures (not `asyncio`) for async tests. Tests live in `tests/` mir
 
 ## Project Status
 
-This project is in the design phase. `aios.md` contains the architecture specification. No application code has been written yet.
+Phases 0-11 complete. See `planning_docs/aios_plan_V2.md` for the full roadmap.
+
+| Phase | Scope | Status |
+|-------|-------|--------|
+| 0-8 | Core infrastructure, agents, services, UI, model router | Done |
+| 9 | Critical fixes (budget enforcement, async ModelRouter, Redis sessions, auth hardening) | Done |
+| 10 | Containerization (Dockerfile, docker-compose, Caddy, systemd, Telegram webhook) | Done |
+| 11 | CI/CD (GitHub Actions for lint/test/deploy) | Done |
+| 12 | Frontend completion (context hub browser, dashboard, settings) | Planned |
+| 13 | Model router integration (wire into agents) | Planned |
+| 14 | Production monitoring (structured logging, Prometheus, alerts) | Planned |
+
+236 tests across 28 test files. UAT (Tests 1-10) passed 2026-03-31.

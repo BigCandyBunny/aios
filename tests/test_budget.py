@@ -9,6 +9,7 @@ from aios.agents.budget import (
     BudgetExceededError,
     BudgetTracker,
     UsageRecord,
+    budget_to_usage_limits,
 )
 
 
@@ -110,3 +111,37 @@ class TestBudgetTracker:
         assert tracker.total_input_tokens == 800
         assert tracker.total_output_tokens == 300
         assert tracker.call_count == 2
+
+
+class TestBudgetToUsageLimits:
+    """Tests for budget-to-UsageLimits conversion.
+
+    Author: Leif Naess
+    """
+
+    def test_opus_budget_converts_to_output_limit(self) -> None:
+        """$5 Opus budget yields output tokens based on $75/M pricing."""
+        limits = budget_to_usage_limits(5.0, "claude-opus-4-20250514")
+
+        # $5 / ($75 / 1M) = 66,666 tokens
+        assert limits.output_tokens_limit == 66_666
+        assert limits.request_limit == 100
+
+    def test_sonnet_budget_allows_more_tokens(self) -> None:
+        """Sonnet at $15/M output is cheaper, so more tokens allowed."""
+        limits = budget_to_usage_limits(5.0, "claude-sonnet-4-20250514")
+
+        # $5 / ($15 / 1M) = 333,333 tokens
+        assert limits.output_tokens_limit == 333_333
+
+    def test_zero_budget_yields_zero_tokens(self) -> None:
+        """Zero budget produces zero output tokens."""
+        limits = budget_to_usage_limits(0.0, "claude-opus-4-20250514")
+
+        assert limits.output_tokens_limit == 0
+
+    def test_unknown_model_uses_opus_pricing(self) -> None:
+        """Unknown models fall back to Opus pricing (most expensive)."""
+        limits = budget_to_usage_limits(5.0, "unknown-model")
+
+        assert limits.output_tokens_limit == 66_666
