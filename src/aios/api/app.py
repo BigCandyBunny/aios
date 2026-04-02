@@ -18,6 +18,7 @@ from aios.config import Settings
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
 from aios.database import create_engine, create_session_factory
+from aios.services.model_router import ModelRouter
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     set_redis_client(redis)
     logger.info("Redis client initialized")
+
+    # Model router singleton
+    app.state.model_router = ModelRouter.from_settings(settings)
+    logger.info("Model router initialized")
 
     # Context hub singleton
     if settings.context_hub_repo_url:

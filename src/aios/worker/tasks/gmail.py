@@ -34,7 +34,10 @@ def check_gmail(self: object) -> dict[str, object]:
         token_path=settings.google_token_path,
         encryption_key=settings.token_encryption_key,
     )
-    claude = ClaudeService(api_key=settings.anthropic_api_key)
+    from aios.services.model_router import ModelRouter
+
+    router = ModelRouter.from_settings(settings)
+    claude = ClaudeService(api_key=settings.anthropic_api_key, router=router)
     telegram = TelegramService(
         bot_token=settings.telegram_bot_token,
         allowed_user_ids=settings.allowed_user_ids,

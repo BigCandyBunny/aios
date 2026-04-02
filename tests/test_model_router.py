@@ -171,6 +171,53 @@ class TestModelRouterRouting:
         assert model == "qwen3:8b"
 
 
+class TestGetPydanticModelName:
+    """Tests for pydantic-ai model string generation.
+
+    Author: Leif Naess
+    """
+
+    def test_claude_route_returns_anthropic_prefix(self) -> None:
+        """Claude route returns 'anthropic:' prefixed model."""
+        router = ModelRouter(
+            anthropic_api_key="test",
+            routes={TaskType.SUMMARIZE: "claude:haiku"},
+        )
+        name = router.get_pydantic_model_name(TaskType.SUMMARIZE)
+
+        assert name.startswith("anthropic:")
+        assert "haiku" in name
+
+    def test_ollama_route_returns_openai_prefix(self) -> None:
+        """Ollama route returns 'openai:' prefixed model when configured."""
+        ollama = OllamaService(base_url="http://192.0.2.16:11434")
+        router = ModelRouter(
+            anthropic_api_key="test",
+            ollama_service=ollama,
+            routes={TaskType.SUMMARIZE: "ollama:qwen3:8b"},
+        )
+        name = router.get_pydantic_model_name(TaskType.SUMMARIZE)
+
+        assert name == "openai:qwen3:8b"
+
+    def test_ollama_not_configured_falls_back_to_claude(self) -> None:
+        """Ollama route falls back to Claude when Ollama is not configured."""
+        router = ModelRouter(
+            anthropic_api_key="test",
+            routes={TaskType.SUMMARIZE: "ollama:qwen3:8b"},
+        )
+        name = router.get_pydantic_model_name(TaskType.SUMMARIZE)
+
+        assert name.startswith("anthropic:")
+
+    def test_default_route_returns_fallback(self) -> None:
+        """No configured route returns Claude fallback."""
+        router = ModelRouter(anthropic_api_key="test")
+        name = router.get_pydantic_model_name(TaskType.TASK)
+
+        assert name == "anthropic:claude-sonnet-4-20250514"
+
+
 class TestModelRouterComplete:
     """Tests for ModelRouter.complete() async calls.
 

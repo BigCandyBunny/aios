@@ -39,6 +39,7 @@ from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
 from aios.models.message import Message, MessageRole
+from aios.services.model_router import ModelRouter, classify_complexity
 from aios.services.n8n import N8nService
 from aios.services.pdf import PdfService
 
@@ -70,6 +71,7 @@ class ChatDeps:
     pdf_service: PdfService | None = None
     n8n_service: N8nService | None = None
     n8n_registry: WorkflowRegistry | None = None
+    model_router: ModelRouter | None = None
 
 
 def create_chat_agent(identity_dir: str = "identity") -> Agent[ChatDeps, str]:
@@ -329,10 +331,17 @@ async def handle_message(
     # Exclude the last message (the one we just saved) — it will be the prompt
     prior_history = history[:-1] if history else []
 
+    # Select model via router based on message complexity
+    model_override: str | None = None
+    if deps.model_router is not None:
+        task_type = classify_complexity(user_message)
+        model_override = deps.model_router.get_pydantic_model_name(task_type)
+
     result = await agent.run(
         user_message,
         deps=deps,
         message_history=prior_history,
+        model=model_override,
     )
 
     response_text = result.output

@@ -31,6 +31,14 @@ class OllamaService:
         self._timeout = timeout
 
     @property
+    def base_url(self) -> str:
+        """Return the Ollama base URL.
+
+        Author: Leif Naess
+        """
+        return self._base_url
+
+    @property
     def is_configured(self) -> bool:
         """Check if the Ollama base URL is set.
 

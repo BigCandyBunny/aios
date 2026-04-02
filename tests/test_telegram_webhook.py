@@ -36,6 +36,7 @@ async def client(settings: Settings) -> AsyncClient:
     app.router.lifespan_context = None  # type: ignore[assignment]
     app.state.context_hub = None
     app.state.context_loader = None
+    app.state.model_router = None
 
     engine = create_engine("sqlite+aiosqlite:///")
     async with engine.begin() as conn:

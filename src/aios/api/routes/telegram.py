@@ -76,6 +76,7 @@ async def telegram_webhook(
         context_hub=request.app.state.context_hub,
         context_loader=request.app.state.context_loader,
         pdf_service=PdfService(),
+        model_router=request.app.state.model_router,
     )
 
     try:

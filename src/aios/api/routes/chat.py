@@ -74,6 +74,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
         context_hub=websocket.app.state.context_hub,
         context_loader=websocket.app.state.context_loader,
         pdf_service=PdfService(),
+        model_router=websocket.app.state.model_router,
     )
 
     # Message loop

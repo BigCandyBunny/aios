@@ -32,6 +32,7 @@ from aios.agents.tools.pdf_query import (
 from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
+from aios.services.model_router import ModelRouter, TaskType
 from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,7 @@ async def run_task(
     anthropic_api_key: str,
     budget_usd: float = 5.0,
     identity_dir: str = "identity",
+    model_router: ModelRouter | None = None,
 ) -> str:
     """Execute a delegated task with budget enforcement.
 
@@ -221,7 +223,15 @@ async def run_task(
     """
     os.environ.setdefault("ANTHROPIC_API_KEY", anthropic_api_key)
 
-    budget = BudgetTracker(budget_usd=budget_usd, model="claude-opus-4-20250514")
+    # Resolve model via router or default to Opus
+    model_name: str | None = None
+    budget_model = "claude-opus-4-20250514"
+    if model_router is not None:
+        model_name = model_router.get_pydantic_model_name(TaskType.TASK)
+        # Extract the actual model name for budget pricing
+        _, budget_model = model_router.get_route(TaskType.TASK)
+
+    budget = BudgetTracker(budget_usd=budget_usd, model=budget_model)
     agent = create_task_agent(identity_dir=identity_dir, budget_usd=budget_usd)
 
     deps = TaskDeps(
@@ -233,11 +243,11 @@ async def run_task(
 
     prompt = _wrap_task_description(task_description)
 
-    usage_limits = budget_to_usage_limits(budget_usd, "claude-opus-4-20250514")
+    usage_limits = budget_to_usage_limits(budget_usd, budget_model)
 
     try:
         budget.check_budget()
-        result = await agent.run(prompt, deps=deps, usage_limits=usage_limits)
+        result = await agent.run(prompt, deps=deps, usage_limits=usage_limits, model=model_name)
 
         if hasattr(result, "usage"):
             budget.record_usage(

@@ -202,6 +202,42 @@ class ModelRouter:
         provider, model = _parse_route(route_str)
         return provider, model
 
+    def get_pydantic_model_name(self, task_type: TaskType) -> str:
+        """Return a pydantic-ai compatible model string for a task type.
+
+        Returns 'anthropic:<model>' for Claude or 'openai:<model>' for Ollama.
+        Falls back to Claude if Ollama is not configured.
+
+        Author: Leif Naess
+        """
+        provider, model = self.get_route(task_type)
+
+        if provider == "claude":
+            resolved = _resolve_claude_model(model)
+            return f"anthropic:{resolved}"
+
+        if provider == "ollama":
+            if self._ollama and self._ollama.is_configured:
+                return f"openai:{model}"
+            # Ollama not available — fall back to Claude
+            fallback = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
+            logger.info("Ollama not configured, falling back to anthropic:%s", fallback)
+            return f"anthropic:{fallback}"
+
+        # Unknown provider — default to Claude fallback
+        fallback = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
+        return f"anthropic:{fallback}"
+
+    @property
+    def ollama_base_url(self) -> str | None:
+        """Return the Ollama base URL if configured, for OpenAI provider setup.
+
+        Author: Leif Naess
+        """
+        if self._ollama and self._ollama.is_configured:
+            return self._ollama.base_url + "/v1"
+        return None
+
     async def _check_ollama(self) -> bool:
         """Check Ollama availability (cached).
 
