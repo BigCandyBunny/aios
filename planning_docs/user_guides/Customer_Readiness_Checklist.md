@@ -528,6 +528,82 @@ Routes low-complexity tasks to local Ollama models, reducing Claude API costs. W
 
 ---
 
+## Phase 15: Article Ingestion Pipeline
+
+### What it does
+Ingests articles from Medium bookmark exports and Notion database exports into PostgreSQL, summarizes them with a local LLM (Ollama qwen3:8b), categorizes into 22 context hub areas, and publishes summary cards to the context hub repo. Provides a web UI for browsing, searching, and ingesting articles by URL.
+
+### Checklist
+
+- [ ] **Install browser dependencies for Crawl4AI**
+  ```bash
+  sudo apt-get install -y libgbm1 libasound2t64 libatk1.0-0 libatk-bridge2.0-0 \
+    libcups2t64 libxdamage1 libxrandr2 libpango-1.0-0 libcairo2 libxcomposite1 \
+    libnss3 libnspr4 libdbus-1-3 libxfixes3
+  uv run patchright install chromium
+  ```
+
+- [ ] **Configure Medium cookies** in `.env`
+  Export cookies from your browser (logged into Medium):
+  ```
+  MEDIUM_SID=your-sid-cookie
+  MEDIUM_UID=your-uid-cookie
+  MEDIUM_CF_CLEARANCE=your-cf-clearance-cookie
+  MEDIUM_CFUVID=your-cfuvid-cookie
+  ```
+  Note: `cf_clearance` expires periodically (~24 hours). Re-export when needed.
+
+- [ ] **Place Medium bookmark exports**
+  Export your Medium reading list as HTML. Place files in:
+  ```
+  data/context-hub/all_medium_reading_list_articles_html/bookmarks-0001.html
+  ```
+
+- [ ] **Run the full pipeline**
+  ```bash
+  uv run python scripts/ingest_medium.py download      # Download articles
+  uv run python scripts/ingest_medium.py summarize      # Summarize via Ollama
+  uv run python scripts/ingest_medium.py recategorize   # Classify into 22 areas
+  uv run python scripts/ingest_medium.py generate       # Write summary cards
+  uv run python scripts/ingest_medium.py push           # Push to GitHub
+  uv run python scripts/ingest_medium.py status         # Check pipeline status
+  ```
+
+- [ ] **Backfill Notion export** (optional)
+  Export your Notion database, place in `data/Notion_Export_*/Inbox/`:
+  ```bash
+  uv run python scripts/backfill_notion_export.py
+  uv run python scripts/ingest_medium.py summarize
+  uv run python scripts/ingest_medium.py recategorize
+  uv run python scripts/ingest_medium.py generate
+  uv run python scripts/ingest_medium.py push
+  ```
+
+- [ ] **Verify the articles UI**
+  Open `http://localhost:5173/articles` — you should see articles with tag filters, search, and pipeline status.
+
+- [ ] **Verify context hub validation**
+  ```bash
+  uv run python scripts/test_context_hub.py
+  ```
+  Expected: 18/19 passing (1 known limitation on cross-area keyword search).
+
+### Ingestion modes (ongoing use)
+
+| Mode | How | When |
+|------|-----|------|
+| Single URL | Paste in Articles UI or `POST /api/articles/ingest` | Ad-hoc captures |
+| Bookmark batch | Re-export reading list, run `ingest_medium.py download` | Periodic catch-up |
+| Celery Beat auto | `summarize_pending` (30 min), `sync_hub` (1 hour), `download_pending` (1 hour) | Always running |
+
+### Security notes
+- Medium cookies are stored in `.env` (gitignored)
+- Untrusted article content wrapped in XML delimiters for summarization
+- Ollama summarization uses `allow_fallback=False` — no silent Claude API spend
+- ETL publisher uses a separate git clone to avoid conflicts with the agent's ContextHub
+
+---
+
 ## Phase 9-14: Production Hardening, Deployment, and Monitoring
 
 These phases were completed post-UAT based on a security audit. They are included in the codebase — no additional setup steps required unless deploying to Docker.
@@ -694,6 +770,16 @@ MODEL_ROUTE_CONTEXT_SCAN=claude:haiku
 N8N_BASE_URL=                       # http://192.0.2.30:5678
 N8N_API_KEY=                        # For listing workflows
 N8N_WEBHOOK_TIMEOUT=30
+
+# Medium cookies (for article ingestion)
+MEDIUM_SID=                         # Session cookie from medium.com
+MEDIUM_UID=                         # User ID cookie
+MEDIUM_CF_CLEARANCE=                # Cloudflare clearance (expires ~24h)
+MEDIUM_CFUVID=                      # Cloudflare visitor ID
+MEDIUM_BOOKMARKS_DIR=data/context-hub/all_medium_reading_list_articles_html
+
+# Context Hub ETL
+CONTEXT_HUB_ETL_CLONE_PATH=data/etl-context-hub
 
 # Auth
 ADMIN_PASSWORD=                     # For web UI login

@@ -1,13 +1,14 @@
 # AIOS
 
-Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, manages a knowledge store, triggers automations, and routes tasks to local LLMs for cost savings.
+Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, ingests and categorizes articles from Medium and Notion, manages a knowledge store, triggers automations, and routes tasks to local LLMs for cost savings.
 
 ## Architecture
 
 - **Layer 1 — Scheduled Workflows:** Caddy reverse proxy, FastAPI webhook handler, Celery workers, workflow engine (Event → Nodes → Result). Celery Beat for scheduled tasks, Redis for message brokering, PostgreSQL for persistence.
 - **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation.
-- **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail.
+- **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 6,300+ articles from Medium and Notion categorized across 22 knowledge areas.
 - **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
+- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Celery Beat for ongoing sync.
 
 ## Quick Start
 
@@ -23,7 +24,7 @@ docker compose up -d
 uv run alembic upgrade head
 ```
 
-See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 14 phases.
+See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 16 phases.
 
 ### Gmail Authorization
 
@@ -69,7 +70,7 @@ src/aios/
   database.py            # async SQLAlchemy engine + sessions
   logging_config.py      # JSON (production) / human-readable (dev) logging
   metrics.py             # Prometheus counters, histograms, info
-  models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk
+  models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk, Article
   api/
     auth.py              # Redis-backed session auth middleware
     metrics_middleware.py # HTTP request latency/count recording
@@ -79,12 +80,13 @@ src/aios/
       chat.py            # WebSocket /ws/chat, GET /api/chat/history
       context.py         # GET /api/context/list, /read, /config
       documents.py       # PDF management REST API
+      articles.py        # Article pipeline REST API (list, search, ingest, status)
       webhooks.py        # HMAC-validated webhook ingestion
       telegram.py        # Telegram webhook → chat agent
   worker/
     celery_app.py        # Celery factory (lazy init)
-    beat_schedule.py     # 15-min Gmail check schedule
-    tasks/               # gmail, notify, agent_task
+    beat_schedule.py     # Gmail check + article pipeline schedules
+    tasks/               # gmail, notify, agent_task, articles
   workflows/
     engine.py            # WorkflowEngine — sequential node pipeline
     base.py              # BaseNode, BaseWorkflow ABCs
@@ -97,6 +99,11 @@ src/aios/
     n8n.py               # Webhook trigger, workflow listing
     ollama.py            # OpenAI-compatible local LLM client
     model_router.py      # Task-type routing, fallback, cost tracking
+    article_scraper.py   # Crawl4AI Medium scraper with cookie auth
+    article_summarizer.py # Ollama summarization (Bytedance format)
+    article_recategorizer.py # Context hub area classification
+    article_publisher.py # Summary card + INDEX.md generation
+    article_repository.py # Async article DB access layer
     alerts.py            # Telegram alerts (rate-limited) for errors/budget/degradation
   agents/
     chat_agent.py        # Sonnet chat agent (Pydantic AI)
@@ -119,6 +126,7 @@ frontend/                # SvelteKit + TypeScript + Tailwind CSS
     +page.svelte         # Dashboard
     chat/                # WebSocket chat with streaming
     documents/           # PDF upload, search, Q&A
+    articles/            # Article browser, search, tag filter, URL ingest
     context/             # Context hub browser (folder tree, L0/L1/L2 viewer)
     settings/            # Model routing, integration status, logout
     login/               # Password authentication
@@ -130,6 +138,7 @@ deploy/
   DEPLOY.md              # Production deployment guide
 planning_docs/
   aios_plan_V2.md        # Implementation plan (Phases 0-14)
+  bytedance_medium_notion_plan.md  # Article ingestion pipeline plan
   prompt_injection_audit.md  # Security analysis and mitigations
   user_guides/           # Customer Readiness Checklist, User Test Plan
 ```
@@ -168,7 +177,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (261 tests)
+make test                    # run tests (327 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -181,5 +190,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors)
-uv run pytest                # 261 tests
+uv run pytest                # 327 tests
 ```

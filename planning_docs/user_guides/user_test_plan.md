@@ -698,6 +698,84 @@ If you don't have Docker configured for the full stack yet, skip this test. The 
 
 ---
 
+## Test 17: Article Ingestion Pipeline (Phase 15)
+
+**What you're testing:** Article download, summarization, categorization, hub publishing, and web UI.
+
+### Steps
+
+1. **Check pipeline status:**
+   ```bash
+   uv run python scripts/ingest_medium.py status
+   ```
+   **Expected:** Shows totals for download, summarization, and sync stages.
+
+2. **Test single URL ingest via web UI:**
+   - Open `http://localhost:5173/articles`
+   - Expand "Ingest new articles"
+   - Paste a Medium article URL
+   - Click "Ingest URLs"
+   **Expected:** Confirmation showing 1 URL queued for download.
+
+3. **Test article search:**
+   - Type "Python" in the search bar
+   - **Expected:** Articles with "Python" in the title/header appear.
+
+4. **Test tag filtering:**
+   - Click a tag chip (e.g., "programming")
+   - **Expected:** List filters to only that category.
+
+5. **Test article detail view:**
+   - Click an article
+   - **Expected:** Summary card with Type/Solves/Takeaway, source link, and expandable full content.
+
+6. **Test dashboard pipeline cards:**
+   - Go to `http://localhost:5173/` (Dashboard)
+   - **Expected:** "Article Pipeline" section shows total, downloaded, summarized, synced counts.
+
+7. **Run context hub validation:**
+   ```bash
+   uv run python scripts/test_context_hub.py
+   ```
+   **Expected:** 18/19 passing.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| No articles in UI | Database empty | Run `uv run python scripts/ingest_medium.py status` to check |
+| Search returns empty | Articles not summarized | Run `uv run python scripts/ingest_medium.py summarize` |
+| Ingest returns 503 | Database not available | Check PostgreSQL is running |
+| cf_clearance expired | Cookie timeout | Re-export from browser, update `.env` |
+
+---
+
+## Test 18: Celery Beat Article Tasks (Phase 16)
+
+**What you're testing:** Automated summarization and hub sync via Celery Beat.
+
+### Steps
+
+1. **Verify Beat schedule includes article tasks:**
+   Check Celery Beat logs for:
+   ```
+   articles-summarize: aios.worker.tasks.articles.summarize_pending
+   articles-sync-hub: aios.worker.tasks.articles.sync_hub
+   articles-download: aios.worker.tasks.articles.download_pending
+   ```
+
+2. **Trigger summarization manually** (optional):
+   ```bash
+   uv run celery -A aios.worker.celery_app:app call \
+     aios.worker.tasks.articles.summarize_pending
+   ```
+   **Expected:** Task completes, check `ingest_medium.py status` for updated counts.
+
+### Skip conditions
+If no articles are pending summarization or download, these tasks will complete instantly with `summarized: 0` — this is correct behavior.
+
+---
+
 ## Test Summary Checklist
 
 | # | Test | Status |
@@ -718,5 +796,7 @@ If you don't have Docker configured for the full stack yet, skip this test. The 
 | 14 | Context hub browser (UI) | [ ] Pass / [ ] Fail |
 | 15 | Settings page (UI) | [ ] Pass / [ ] Fail |
 | 16 | Docker deployment | [ ] Pass / [ ] Fail / [ ] Skipped |
+| 17 | Article ingestion pipeline | [ ] Pass / [ ] Fail |
+| 18 | Celery Beat article tasks | [ ] Pass / [ ] Fail |
 
 **All tests passing = AIOS is fully operational.**
