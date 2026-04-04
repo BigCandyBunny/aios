@@ -67,7 +67,7 @@ Use `anyio` fixtures (not `asyncio`) for async tests. Tests live in `tests/` mir
 
 ## Project Status
 
-Phases 0-11 complete. See `planning_docs/aios_plan_V2.md` for the full roadmap.
+Phases 0-14 complete. Article ingestion pipeline operational. See `planning_docs/aios_plan_V2.md` for the core roadmap and `planning_docs/bytedance_medium_notion_plan.md` for the context hub pipeline.
 
 | Phase | Scope | Status |
 |-------|-------|--------|
@@ -75,8 +75,10 @@ Phases 0-11 complete. See `planning_docs/aios_plan_V2.md` for the full roadmap.
 | 9 | Critical fixes (budget enforcement, async ModelRouter, Redis sessions, auth hardening) | Done |
 | 10 | Containerization (Dockerfile, docker-compose, Caddy, systemd, Telegram webhook) | Done |
 | 11 | CI/CD (GitHub Actions for lint/test/deploy) | Done |
-| 12 | Frontend completion (context hub browser, dashboard, settings) | Planned |
-| 13 | Model router integration (wire into agents) | Planned |
-| 14 | Production monitoring (structured logging, Prometheus, alerts) | Planned |
+| 12 | Frontend completion (context hub browser, dashboard, settings) | Done |
+| 13 | Model router integration (wire into agents) | Done |
+| 14 | Production monitoring (structured logging, Prometheus, alerts) | Done |
+| 15 | Article ingestion pipeline (Medium + Notion -> PostgreSQL -> Ollama -> context hub) | Done |
+| 16 | Articles UI, Celery Beat ongoing sync, Notion API live sync | Planned |
 
-236 tests across 28 test files. UAT (Tests 1-10) passed 2026-03-31.
+327 tests across 33 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.

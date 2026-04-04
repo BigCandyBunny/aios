@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     # Context Hub
     context_hub_repo_url: str = ""
     context_hub_local_path: str = "data/context-hub"
+    context_hub_etl_clone_path: str = "data/etl-context-hub"
+
+    # Medium cookies (for authenticated scraping)
+    medium_sid: str = ""
+    medium_uid: str = ""
+    medium_cf_clearance: str = ""
+    medium_cfuvid: str = ""
+    medium_bookmarks_dir: str = "data/context-hub/all_medium_reading_list_articles_html"
 
     # n8n
     n8n_base_url: str = ""

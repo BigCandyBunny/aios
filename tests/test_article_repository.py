@@ -1,0 +1,412 @@
+"""Tests for article repository functions.
+
+Author: Leif Naess
+"""
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from aios.models.article import (
+    Article,
+    ArticleSource,
+    DownloadStatus,
+    SummarizeStatus,
+)
+from aios.services.article_repository import (
+    compute_url_hash,
+    get_failed_downloads,
+    get_pending_downloads,
+    get_pending_summarization,
+    get_pending_sync,
+    get_status_counts,
+    mark_synced,
+    update_download_result,
+    update_summarization_result,
+    upsert_from_bookmark,
+)
+
+
+class TestComputeUrlHash:
+    """Tests for URL hash computation.
+
+    Author: Leif Naess
+    """
+
+    def test_deterministic(self) -> None:
+        """Same URL produces same hash."""
+        url = "https://medium.com/p/test-article"
+        assert compute_url_hash(url) == compute_url_hash(url)
+
+    def test_different_urls_different_hashes(self) -> None:
+        """Different URLs produce different hashes."""
+        hash1 = compute_url_hash("https://medium.com/p/article-1")
+        hash2 = compute_url_hash("https://medium.com/p/article-2")
+        assert hash1 != hash2
+
+    def test_hash_length(self) -> None:
+        """SHA-256 produces a 64-character hex digest."""
+        h = compute_url_hash("https://example.com")
+        assert len(h) == 64
+
+
+class TestUpsertFromBookmark:
+    """Tests for upsert_from_bookmark.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_insert_new(self, session: AsyncSession) -> None:
+        """Insert a new article."""
+        article = await upsert_from_bookmark(
+            session,
+            source_url="https://medium.com/p/new-article",
+            url_hash="a" * 64,
+            source_file="bookmarks-0001.html",
+        )
+        await session.commit()
+
+        assert article.id is not None
+        assert article.source == ArticleSource.MEDIUM
+        assert article.source_file == "bookmarks-0001.html"
+        assert article.download_status == DownloadStatus.PENDING
+
+    @pytest.mark.anyio
+    async def test_returns_existing_on_duplicate(self, session: AsyncSession) -> None:
+        """Return existing article if url_hash already exists."""
+        first = await upsert_from_bookmark(
+            session,
+            source_url="https://medium.com/p/existing",
+            url_hash="b" * 64,
+            source_file="bookmarks-0001.html",
+        )
+        await session.commit()
+
+        second = await upsert_from_bookmark(
+            session,
+            source_url="https://medium.com/p/existing",
+            url_hash="b" * 64,
+            source_file="bookmarks-0002.html",
+        )
+
+        assert second.id == first.id
+
+
+class TestGetPendingDownloads:
+    """Tests for get_pending_downloads.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_pending_only(self, session: AsyncSession) -> None:
+        """Only articles with pending status are returned."""
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/pending",
+                url_hash="a" * 64,
+                download_status=DownloadStatus.PENDING,
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/completed",
+                url_hash="b" * 64,
+                download_status=DownloadStatus.COMPLETED,
+            )
+        )
+        await session.commit()
+
+        pending = await get_pending_downloads(session)
+        assert len(pending) == 1
+        assert pending[0].source_url == "https://medium.com/p/pending"
+
+    @pytest.mark.anyio
+    async def test_respects_limit(self, session: AsyncSession) -> None:
+        """Limit parameter caps the result set."""
+        for i in range(5):
+            session.add(
+                Article(
+                    source=ArticleSource.MEDIUM,
+                    source_url=f"https://medium.com/p/article-{i}",
+                    url_hash=f"{i:0>64}",
+                    download_status=DownloadStatus.PENDING,
+                )
+            )
+        await session.commit()
+
+        pending = await get_pending_downloads(session, limit=3)
+        assert len(pending) == 3
+
+
+class TestGetFailedDownloads:
+    """Tests for get_failed_downloads.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_failed_only(self, session: AsyncSession) -> None:
+        """Only failed articles are returned."""
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/failed",
+                url_hash="a" * 64,
+                download_status=DownloadStatus.FAILED,
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/pending",
+                url_hash="b" * 64,
+                download_status=DownloadStatus.PENDING,
+            )
+        )
+        await session.commit()
+
+        failed = await get_failed_downloads(session)
+        assert len(failed) == 1
+        assert failed[0].source_url == "https://medium.com/p/failed"
+
+
+class TestUpdateDownloadResult:
+    """Tests for update_download_result.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_updates_fields(self, session: AsyncSession) -> None:
+        """Download result fields are updated correctly."""
+        article = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://medium.com/p/to-update",
+            url_hash="c" * 64,
+        )
+        session.add(article)
+        await session.commit()
+        article_id = article.id
+
+        await update_download_result(
+            session,
+            article_id,
+            raw_markdown="# Content",
+            title="Updated Title",
+            slug="updated-title",
+            word_count=42,
+            is_paywalled=False,
+            download_status=DownloadStatus.COMPLETED,
+        )
+        await session.commit()
+
+        stmt = select(Article).where(Article.id == article_id)
+        result = await session.execute(stmt)
+        fetched = result.scalar_one()
+        assert fetched.title == "Updated Title"
+        assert fetched.slug == "updated-title"
+        assert fetched.word_count == 42
+        assert fetched.download_status == DownloadStatus.COMPLETED
+        assert fetched.downloaded_at is not None
+
+
+class TestUpdateSummarizationResult:
+    """Tests for update_summarization_result.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_updates_summarization_fields(self, session: AsyncSession) -> None:
+        """Summarization fields are updated correctly."""
+        article = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://medium.com/p/to-summarize",
+            url_hash="d" * 64,
+            download_status=DownloadStatus.COMPLETED,
+        )
+        session.add(article)
+        await session.commit()
+        article_id = article.id
+
+        await update_summarization_result(
+            session,
+            article_id,
+            header="AI Tools for Engineers",
+            abstract_line1="Type: Technical overview of AI coding tools",
+            abstract_line2="Solves: Tool selection for engineering teams",
+            abstract_line3="Takeaway: Claude Code leads for agentic workflows",
+            primary_tag="ai-ml",
+            summarize_status=SummarizeStatus.COMPLETED,
+        )
+        await session.commit()
+
+        stmt = select(Article).where(Article.id == article_id)
+        result = await session.execute(stmt)
+        fetched = result.scalar_one()
+        assert fetched.header == "AI Tools for Engineers"
+        assert fetched.primary_tag == "ai-ml"
+        assert fetched.summarize_status == SummarizeStatus.COMPLETED
+        assert fetched.summarized_at is not None
+
+
+class TestGetPendingSummarization:
+    """Tests for get_pending_summarization.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_completed_downloads_pending_summarize(
+        self, session: AsyncSession
+    ) -> None:
+        """Only downloaded articles pending summarization are returned."""
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/ready",
+                url_hash="a" * 64,
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.PENDING,
+                raw_markdown="# Ready",
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/not-downloaded",
+                url_hash="b" * 64,
+                download_status=DownloadStatus.PENDING,
+                summarize_status=SummarizeStatus.PENDING,
+            )
+        )
+        await session.commit()
+
+        pending = await get_pending_summarization(session)
+        assert len(pending) == 1
+        assert pending[0].raw_markdown == "# Ready"
+
+
+class TestMarkSynced:
+    """Tests for mark_synced.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_marks_synced(self, session: AsyncSession) -> None:
+        """Article is marked as synced with hub file path."""
+        article = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://medium.com/p/to-sync",
+            url_hash="e" * 64,
+            download_status=DownloadStatus.COMPLETED,
+            summarize_status=SummarizeStatus.COMPLETED,
+        )
+        session.add(article)
+        await session.commit()
+        article_id = article.id
+
+        await mark_synced(session, article_id, "medium/ai-ml/test-article.md")
+        await session.commit()
+
+        stmt = select(Article).where(Article.id == article_id)
+        result = await session.execute(stmt)
+        fetched = result.scalar_one()
+        assert fetched.synced_to_hub is True
+        assert fetched.hub_file_path == "medium/ai-ml/test-article.md"
+        assert fetched.synced_at is not None
+
+
+class TestGetPendingSync:
+    """Tests for get_pending_sync.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_summarized_not_synced(self, session: AsyncSession) -> None:
+        """Only summarized, un-synced articles are returned."""
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/ready-to-sync",
+                url_hash="a" * 64,
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+                synced_to_hub=False,
+                raw_markdown="# Content",
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/already-synced",
+                url_hash="b" * 64,
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+                synced_to_hub=True,
+            )
+        )
+        await session.commit()
+
+        pending = await get_pending_sync(session)
+        assert len(pending) == 1
+        assert pending[0].source_url == "https://medium.com/p/ready-to-sync"
+
+
+class TestGetStatusCounts:
+    """Tests for get_status_counts.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_empty_database(self, session: AsyncSession) -> None:
+        """Empty database returns all zeros."""
+        counts = await get_status_counts(session)
+        assert counts["total"] == 0
+        assert counts["download_pending"] == 0
+        assert counts["synced"] == 0
+
+    @pytest.mark.anyio
+    async def test_counts_by_status(self, session: AsyncSession) -> None:
+        """Counts reflect actual article statuses."""
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/a",
+                url_hash="a" * 64,
+                download_status=DownloadStatus.PENDING,
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/b",
+                url_hash="b" * 64,
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+                synced_to_hub=True,
+            )
+        )
+        session.add(
+            Article(
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/c",
+                url_hash="c" * 64,
+                download_status=DownloadStatus.FAILED,
+            )
+        )
+        await session.commit()
+
+        counts = await get_status_counts(session)
+        assert counts["total"] == 3
+        assert counts["download_pending"] == 1
+        assert counts["download_completed"] == 1
+        assert counts["download_failed"] == 1
+        assert counts["synced"] == 1

@@ -126,6 +126,79 @@ class OllamaService:
             logger.exception("Ollama request failed for model %s", model)
             raise OllamaError(f"Ollama request failed: {exc}") from exc
 
+    async def chat_completion_native(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        think: bool = True,
+    ) -> dict[str, Any]:
+        """Call Ollama's native /api/chat endpoint.
+
+        Use this instead of the OpenAI-compatible endpoint when you need
+        Ollama-specific features like disabling thinking mode.
+
+        Author: Leif Naess
+
+        Args:
+            model: Model name (e.g., "qwen3:8b").
+            messages: Chat messages.
+            max_tokens: Maximum tokens in the response.
+            temperature: Sampling temperature.
+            think: Enable/disable thinking mode for reasoning models.
+        """
+        if not self.is_configured:
+            raise OllamaError("Ollama base URL not configured")
+
+        url = f"{self._base_url}/api/chat"
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    url,
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "stream": False,
+                        "think": think,
+                        "options": {
+                            "num_predict": max_tokens,
+                            "temperature": temperature,
+                        },
+                    },
+                    timeout=self._timeout,
+                )
+                response.raise_for_status()
+                result: dict[str, Any] = response.json()
+                return result
+        except httpx.HTTPStatusError as exc:
+            logger.exception("Ollama native API error for model %s", model)
+            raise OllamaError(f"Ollama API error: {exc.response.status_code}") from exc
+        except httpx.HTTPError as exc:
+            logger.exception("Ollama native request failed for model %s", model)
+            raise OllamaError(f"Ollama request failed: {exc}") from exc
+
+    @staticmethod
+    def extract_text_native(response: dict[str, Any]) -> str:
+        """Extract text from an Ollama native /api/chat response.
+
+        Author: Leif Naess
+        """
+        message = response.get("message", {})
+        return message.get("content", "")
+
+    @staticmethod
+    def extract_usage_native(response: dict[str, Any]) -> dict[str, int]:
+        """Extract token usage from an Ollama native response.
+
+        Author: Leif Naess
+        """
+        return {
+            "input_tokens": response.get("prompt_eval_count", 0),
+            "output_tokens": response.get("eval_count", 0),
+        }
+
     def extract_text(self, response: dict[str, Any]) -> str:
         """Extract the text content from an Ollama chat completion response.
 

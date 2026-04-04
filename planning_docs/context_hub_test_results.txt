@@ -1,0 +1,74 @@
+Exception closing connection <AdaptedConnection <asyncpg.connection.Connection object at 0x7503aeae7020>>
+RuntimeError: Task <Task pending name='Task-6' coro=<AsyncEngine.dispose() running at /home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/ext/asyncio/engine.py:1150> cb=[_run_until_complete_cb() at /home/leif/.local/share/uv/python/cpython-3.13.12-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py:181]> got Future <Future pending cb=[BaseProtocol._on_waiter_completed()]> attached to a different loop
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/pool/base.py", line 375, in _close_connection
+    self._dialect.do_close(connection)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/engine/default.py", line 721, in do_close
+    dbapi_connection.close()
+    ~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/dialects/postgresql/asyncpg.py", line 903, in close
+    self.await_(self._connection.close())
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/util/_concurrency_py3k.py", line 132, in await_only
+    return current.parent.switch(awaitable)  # type: ignore[no-any-return,attr-defined] # noqa: E501
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/sqlalchemy/util/_concurrency_py3k.py", line 196, in greenlet_spawn
+    value = await result
+            ^^^^^^^^^^^^
+  File "/home/leif/projects/aios/.venv/lib/python3.13/site-packages/asyncpg/connection.py", line 1513, in close
+    await self._protocol.close(timeout)
+  File "asyncpg/protocol/protocol.pyx", line 640, in close
+  File "/home/leif/.local/share/uv/python/cpython-3.13.12-linux-x86_64-gnu/lib/python3.13/asyncio/selector_events.py", line 830, in abort
+    self._force_close(None)
+    ~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/leif/.local/share/uv/python/cpython-3.13.12-linux-x86_64-gnu/lib/python3.13/asyncio/selector_events.py", line 902, in _force_close
+    self._loop.call_soon(self._call_connection_lost, exc)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leif/.local/share/uv/python/cpython-3.13.12-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py", line 833, in call_soon
+    self._check_closed()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/home/leif/.local/share/uv/python/cpython-3.13.12-linux-x86_64-gnu/lib/python3.13/asyncio/base_events.py", line 556, in _check_closed
+    raise RuntimeError('Event loop is closed')
+RuntimeError: Event loop is closed
+Context Hub Validation Test Suite
+============================================================
+
+--- Test 1: Single-Area Deep Retrieval ---
+  [PASS] 1a: Claude Code subagents -> claude-code area (58ms)
+  [PASS] 1b: GGUF/quantization -> llms or machine-learning area (20ms)
+  [PASS] 1c: Digital twins -> process-simulation area (12ms)
+  [PASS] 1d: Python decorators -> programming area (largest, 1558) (7ms)
+
+--- Test 2: Cross-Discipline Innovation ---
+  [FAIL] 2a: AI agents -> spans agentic-ai + engineering areas (5ms)
+         Hit areas: {'agentic-ai'} from 20 results
+  [PASS] 2b: Local LLM infrastructure -> llms + infra areas (23ms)
+  [PASS] 2c: Strategy queries -> strategy + innovation areas (3ms)
+
+--- Test 3: Metadata Quality ---
+  [PASS] 3a: Type line populated (>95% of articles)
+  [PASS] 3b: Solves differs from Type (<10% identical)
+  [PASS] 3c: Degenerate summaries (all 3 lines identical) < 50
+  [PASS] 3d: Article IDs in summary cards resolve to DB records
+
+--- Test 4: Performance and Scale ---
+  [PASS] 4a: Scan programming area (master + sub-indexes) (3ms)
+  [PASS] 4b: Cross-area search 'Python' -> 3+ areas (13ms)
+  [PASS] 4c: Full content retrieval (deferred column) (3ms)
+  [PASS] 4d: All 22 INDEX.md files < 32KB (8K tokens)
+
+--- Test 5: Misclassification and Edge Cases ---
+  [PASS] 5a: Proxmox -> virtual-computers (not scattered)
+  [PASS] 5b: FastAPI -> programming or computing-backend
+  [PASS] 5c: Notion-only articles have content
+  [PASS] 5d: Small area quality (20 articles from 3 smallest areas)
+
+============================================================
+Results: 18/19 passed, 1 failed
+
+Failed tests:
+  - 2a: AI agents -> spans agentic-ai + engineering areas: Hit areas: {'agentic-ai'} from 20 results

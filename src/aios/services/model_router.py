@@ -262,18 +262,38 @@ class ModelRouter:
         messages: list[dict[str, str]],
         system: str = "",
         max_tokens: int = 1024,
+        allow_fallback: bool = True,
+        think: bool = True,
     ) -> RoutingResult:
         """Route a completion request to the appropriate backend.
 
         Author: Leif Naess
+
+        Args:
+            task_type: The type of task to route.
+            messages: Chat messages for the completion.
+            system: Optional system prompt.
+            max_tokens: Maximum tokens in the response.
+            allow_fallback: If False and the primary backend (Ollama) fails,
+                raise OllamaError instead of falling back to Claude. Use this
+                for batch operations where silent Claude fallback would incur
+                unexpected API costs.
+            think: Enable/disable thinking mode for Ollama reasoning models
+                (e.g., qwen3). Set to False for structured output tasks where
+                thinking wastes tokens and produces empty content.
         """
         provider, model = self.get_route(task_type)
 
         if provider == "ollama":
-            result = await self._try_ollama(task_type, model, messages, system, max_tokens)
+            result = await self._try_ollama(
+                task_type, model, messages, system, max_tokens, think=think
+            )
             if result is not None:
                 self._cost_tracker.record(result)
                 return result
+
+            if not allow_fallback:
+                raise OllamaError(f"Ollama unavailable for {task_type} and fallback is disabled")
 
             # Fallback to Claude
             logger.info("Ollama unavailable for %s, falling back to Claude", task_type)
@@ -296,8 +316,13 @@ class ModelRouter:
         messages: list[dict[str, str]],
         system: str,
         max_tokens: int,
+        think: bool = True,
     ) -> RoutingResult | None:
         """Attempt completion via Ollama. Returns None if unavailable.
+
+        Uses the native /api/chat endpoint when think=False (required for
+        reasoning models like qwen3 that otherwise put output in a reasoning
+        field and leave content empty).
 
         Author: Leif Naess
         """
@@ -311,13 +336,23 @@ class ModelRouter:
             ollama_messages.insert(0, {"role": "system", "content": system})
 
         try:
-            response = await self._ollama.chat_completion(
-                model=model,
-                messages=ollama_messages,
-                max_tokens=max_tokens,
-            )
-            text = self._ollama.extract_text(response)
-            usage = self._ollama.extract_usage(response)
+            if not think:
+                response = await self._ollama.chat_completion_native(
+                    model=model,
+                    messages=ollama_messages,
+                    max_tokens=max_tokens,
+                    think=False,
+                )
+                text = self._ollama.extract_text_native(response)
+                usage = self._ollama.extract_usage_native(response)
+            else:
+                response = await self._ollama.chat_completion(
+                    model=model,
+                    messages=ollama_messages,
+                    max_tokens=max_tokens,
+                )
+                text = self._ollama.extract_text(response)
+                usage = self._ollama.extract_usage(response)
 
             return RoutingResult(
                 provider="ollama",
@@ -327,7 +362,11 @@ class ModelRouter:
                 output_tokens=usage["output_tokens"],
             )
         except OllamaError:
-            logger.exception("Ollama completion failed for task=%s model=%s", task_type, model)
+            logger.exception(
+                "Ollama completion failed for task=%s model=%s",
+                task_type,
+                model,
+            )
             self._ollama_available = False
             return None
 

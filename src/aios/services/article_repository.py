@@ -1,0 +1,359 @@
+"""Async repository for the articles table.
+
+Author: Leif Naess
+"""
+
+import hashlib
+import logging
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
+
+from aios.models.article import (
+    Article,
+    ArticleSource,
+    DownloadStatus,
+    SummarizeStatus,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def compute_url_hash(url: str) -> str:
+    """Compute SHA-256 hash of a normalized URL string.
+
+    Author: Leif Naess
+
+    Args:
+        url: The normalized URL to hash.
+
+    Returns:
+        Hex-encoded SHA-256 digest.
+    """
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+async def get_by_url_hash(session: AsyncSession, url_hash: str) -> Article | None:
+    """Look up an article by its URL hash.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        url_hash: SHA-256 hash of the normalized URL.
+
+    Returns:
+        The Article if found, None otherwise.
+    """
+    stmt = select(Article).where(Article.url_hash == url_hash)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def upsert_from_bookmark(
+    session: AsyncSession,
+    *,
+    source_url: str,
+    url_hash: str,
+    source_file: str,
+    source: ArticleSource = ArticleSource.MEDIUM,
+) -> Article:
+    """Insert a new article if it doesn't exist, return existing if found.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        source_url: Original article URL.
+        url_hash: SHA-256 hash of normalized URL.
+        source_file: Name of the bookmark HTML file.
+        source: Article source platform.
+
+    Returns:
+        The existing or newly created Article.
+    """
+    existing = await get_by_url_hash(session, url_hash)
+    if existing:
+        return existing
+
+    article = Article(
+        source=source,
+        source_url=source_url,
+        url_hash=url_hash,
+        source_file=source_file,
+        download_status=DownloadStatus.PENDING,
+        summarize_status=SummarizeStatus.PENDING,
+    )
+    session.add(article)
+    await session.flush()
+    return article
+
+
+async def get_pending_downloads(session: AsyncSession, limit: int = 100) -> list[Article]:
+    """Fetch articles that need downloading.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        limit: Maximum number of articles to return.
+
+    Returns:
+        List of Articles with pending download status.
+    """
+    stmt = (
+        select(Article)
+        .where(Article.download_status == DownloadStatus.PENDING)
+        .order_by(Article.created_at)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_failed_downloads(session: AsyncSession, limit: int = 100) -> list[Article]:
+    """Fetch articles with failed downloads for retry.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        limit: Maximum number of articles to return.
+
+    Returns:
+        List of Articles with failed download status.
+    """
+    stmt = (
+        select(Article)
+        .where(Article.download_status == DownloadStatus.FAILED)
+        .order_by(Article.created_at)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_pending_summarization(session: AsyncSession, limit: int = 50) -> list[Article]:
+    """Fetch downloaded articles that need summarization.
+
+    Explicitly loads the deferred raw_markdown column.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        limit: Maximum number of articles to return.
+
+    Returns:
+        List of Articles with raw_markdown loaded.
+    """
+    stmt = (
+        select(Article)
+        .options(undefer(Article.raw_markdown))
+        .where(
+            Article.download_status == DownloadStatus.COMPLETED,
+            Article.summarize_status == SummarizeStatus.PENDING,
+        )
+        .order_by(Article.created_at)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def get_pending_sync(session: AsyncSession, limit: int = 100) -> list[Article]:
+    """Fetch summarized articles not yet synced to the hub.
+
+    Explicitly loads the deferred raw_markdown column.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        limit: Maximum number of articles to return.
+
+    Returns:
+        List of Articles ready for hub sync.
+    """
+    stmt = (
+        select(Article)
+        .options(undefer(Article.raw_markdown))
+        .where(
+            Article.summarize_status == SummarizeStatus.COMPLETED,
+            Article.synced_to_hub == False,  # noqa: E712
+        )
+        .order_by(Article.created_at)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def update_download_result(
+    session: AsyncSession,
+    article_id: int,
+    *,
+    raw_markdown: str,
+    title: str,
+    slug: str,
+    word_count: int,
+    is_paywalled: bool,
+    download_status: DownloadStatus,
+    error_message: str | None = None,
+) -> None:
+    """Update an article after download attempt.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        article_id: ID of the article to update.
+        raw_markdown: Downloaded markdown content.
+        title: Extracted article title.
+        slug: URL-safe slug derived from title.
+        word_count: Word count of the markdown content.
+        is_paywalled: Whether paywall markers were detected.
+        download_status: New download status.
+        error_message: Error message if download failed.
+    """
+    now = datetime.now(UTC)
+    stmt = (
+        update(Article)
+        .where(Article.id == article_id)
+        .values(
+            raw_markdown=raw_markdown,
+            title=title,
+            slug=slug,
+            word_count=word_count,
+            is_paywalled=is_paywalled,
+            download_status=download_status,
+            error_message=error_message,
+            downloaded_at=now,
+            updated_at=now,
+        )
+    )
+    await session.execute(stmt)
+
+
+async def update_summarization_result(
+    session: AsyncSession,
+    article_id: int,
+    *,
+    header: str,
+    abstract_line1: str,
+    abstract_line2: str,
+    abstract_line3: str,
+    primary_tag: str,
+    summarize_status: SummarizeStatus,
+    error_message: str | None = None,
+) -> None:
+    """Update an article after summarization attempt.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        article_id: ID of the article to update.
+        header: One-line searchable title.
+        abstract_line1: Type line.
+        abstract_line2: Solves line.
+        abstract_line3: Takeaway line.
+        primary_tag: Category tag for folder organization.
+        summarize_status: New summarization status.
+        error_message: Error message if summarization failed.
+    """
+    now = datetime.now(UTC)
+    stmt = (
+        update(Article)
+        .where(Article.id == article_id)
+        .values(
+            header=header,
+            abstract_line1=abstract_line1,
+            abstract_line2=abstract_line2,
+            abstract_line3=abstract_line3,
+            primary_tag=primary_tag,
+            summarize_status=summarize_status,
+            error_message=error_message,
+            summarized_at=now,
+            updated_at=now,
+        )
+    )
+    await session.execute(stmt)
+
+
+async def mark_synced(
+    session: AsyncSession,
+    article_id: int,
+    hub_file_path: str,
+) -> None:
+    """Mark an article as synced to the context hub.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        article_id: ID of the article to update.
+        hub_file_path: Path of the file in the hub repo.
+    """
+    now = datetime.now(UTC)
+    stmt = (
+        update(Article)
+        .where(Article.id == article_id)
+        .values(
+            synced_to_hub=True,
+            hub_file_path=hub_file_path,
+            synced_at=now,
+            updated_at=now,
+        )
+    )
+    await session.execute(stmt)
+
+
+async def get_status_counts(session: AsyncSession) -> dict[str, int]:
+    """Get article counts by pipeline status.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+
+    Returns:
+        Dict with keys: total, pending, downloading, completed, paywalled,
+        skipped, failed, summarized, synced.
+    """
+    total_stmt = select(func.count(Article.id))
+    total_result = await session.execute(total_stmt)
+    total = total_result.scalar_one()
+
+    download_stmt = select(Article.download_status, func.count(Article.id)).group_by(
+        Article.download_status
+    )
+    download_result = await session.execute(download_stmt)
+    download_counts = {str(row[0]): row[1] for row in download_result.all()}
+
+    summarize_stmt = (
+        select(Article.summarize_status, func.count(Article.id))
+        .where(Article.download_status == DownloadStatus.COMPLETED)
+        .group_by(Article.summarize_status)
+    )
+    summarize_result = await session.execute(summarize_stmt)
+    summarize_counts = {str(row[0]): row[1] for row in summarize_result.all()}
+
+    synced_stmt = select(func.count(Article.id)).where(Article.synced_to_hub == True)  # noqa: E712
+    synced_result = await session.execute(synced_stmt)
+    synced = synced_result.scalar_one()
+
+    return {
+        "total": total,
+        "download_pending": download_counts.get("pending", 0),
+        "download_completed": download_counts.get("completed", 0),
+        "download_paywalled": download_counts.get("paywalled", 0),
+        "download_skipped": download_counts.get("skipped", 0),
+        "download_failed": download_counts.get("failed", 0),
+        "summarize_pending": summarize_counts.get("pending", 0),
+        "summarize_completed": summarize_counts.get("completed", 0),
+        "summarize_failed": summarize_counts.get("failed", 0),
+        "synced": synced,
+    }
