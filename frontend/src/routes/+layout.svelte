@@ -16,6 +16,7 @@
 		{ href: '/', label: 'Dashboard' },
 		{ href: '/chat', label: 'Chat' },
 		{ href: '/documents', label: 'Documents' },
+		{ href: '/articles', label: 'Articles' },
 		{ href: '/context', label: 'Context' },
 		{ href: '/settings', label: 'Settings' },
 	];

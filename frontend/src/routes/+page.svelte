@@ -1,19 +1,22 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { getStatus, getChatHistory } from '$lib/api';
+	import { getStatus, getChatHistory, getArticleStatus } from '$lib/api';
 
 	let status = $state<any>(null);
+	let articleStatus = $state<any>(null);
 	let recentMessages = $state<{ role: string; content: string }[]>([]);
 	let error = $state('');
 
 	onMount(async () => {
 		try {
-			const [statusResult, historyResult] = await Promise.all([
+			const [statusResult, historyResult, articleResult] = await Promise.all([
 				getStatus(),
 				getChatHistory().catch(() => ({ messages: [] })),
+				getArticleStatus().catch(() => null),
 			]);
 			status = statusResult;
 			recentMessages = historyResult.messages.slice(-5);
+			articleStatus = articleResult;
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Failed to load status';
 		}
@@ -50,6 +53,41 @@
 				<p class="text-2xl font-bold text-blue-400">{status.events?.total ?? 0}</p>
 			</div>
 		</div>
+
+		<!-- Article pipeline -->
+		{#if articleStatus}
+			<div class="mt-6 rounded-lg border border-gray-700 bg-gray-800 p-5">
+				<h2 class="mb-3 text-sm font-medium text-gray-400">Article Pipeline</h2>
+				<div class="grid gap-3 sm:grid-cols-4">
+					<div>
+						<p class="text-xs text-gray-500">Total Articles</p>
+						<p class="text-lg font-bold text-blue-400">{articleStatus.total}</p>
+					</div>
+					<div>
+						<p class="text-xs text-gray-500">Downloaded</p>
+						<p class="text-lg font-bold text-green-400">{articleStatus.download_completed}</p>
+					</div>
+					<div>
+						<p class="text-xs text-gray-500">Summarized</p>
+						<p class="text-lg font-bold text-green-400">{articleStatus.summarize_completed}</p>
+					</div>
+					<div>
+						<p class="text-xs text-gray-500">Synced to Hub</p>
+						<p class="text-lg font-bold text-green-400">{articleStatus.synced}</p>
+					</div>
+				</div>
+				{#if articleStatus.download_pending > 0 || articleStatus.summarize_pending > 0}
+					<div class="mt-2 text-xs text-yellow-400">
+						{#if articleStatus.download_pending > 0}
+							{articleStatus.download_pending} pending download
+						{/if}
+						{#if articleStatus.summarize_pending > 0}
+							{articleStatus.summarize_pending > 0 ? ' | ' : ''}{articleStatus.summarize_pending} pending summarization
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
 
 		<!-- Recent activity -->
 		<div class="mt-6 rounded-lg border border-gray-700 bg-gray-800 p-5">

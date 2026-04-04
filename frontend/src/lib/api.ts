@@ -91,3 +91,43 @@ export async function getContextRead(
 export async function getConfig(): Promise<any> {
 	return request('/api/context/config');
 }
+
+export async function getArticles(params: {
+	source?: string;
+	tag?: string;
+	offset?: number;
+	limit?: number;
+} = {}): Promise<any> {
+	const searchParams = new URLSearchParams();
+	if (params.source) searchParams.set('source', params.source);
+	if (params.tag) searchParams.set('tag', params.tag);
+	if (params.offset) searchParams.set('offset', String(params.offset));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const qs = searchParams.toString();
+	return request(`/api/articles${qs ? `?${qs}` : ''}`);
+}
+
+export async function getArticle(id: number): Promise<any> {
+	return request(`/api/articles/${id}`);
+}
+
+export async function searchArticles(query: string, tag: string = ''): Promise<any> {
+	const params = new URLSearchParams({ q: query });
+	if (tag) params.set('tag', tag);
+	return request(`/api/articles/search?${params}`);
+}
+
+export async function getArticleTags(): Promise<any> {
+	return request('/api/articles/tags');
+}
+
+export async function getArticleStatus(): Promise<any> {
+	return request('/api/articles/status');
+}
+
+export async function ingestArticles(urls: string[]): Promise<any> {
+	return request('/api/articles/ingest', {
+		method: 'POST',
+		body: JSON.stringify({ urls }),
+	});
+}

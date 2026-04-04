@@ -19,4 +19,16 @@ def get_beat_schedule() -> dict[str, Any]:
             "task": "aios.worker.tasks.gmail.check_gmail",
             "schedule": float(interval),
         },
+        "articles-summarize": {
+            "task": "aios.worker.tasks.articles.summarize_pending",
+            "schedule": 1800.0,  # 30 minutes
+        },
+        "articles-sync-hub": {
+            "task": "aios.worker.tasks.articles.sync_hub",
+            "schedule": 3600.0,  # 1 hour
+        },
+        "articles-download": {
+            "task": "aios.worker.tasks.articles.download_pending",
+            "schedule": 3600.0,  # 1 hour
+        },
     }
