@@ -123,15 +123,17 @@ async def list_tags() -> dict[str, Any]:
 async def search_articles(
     q: str = "",
     tag: str = "",
+    source: str = "",
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Search articles by keyword in title and header.
+    """Search articles by keyword in title, header, and abstract fields.
 
     Author: Leif Naess
 
     Args:
-        q: Search query (matched against title and header).
+        q: Search query (matched against title, header, and abstract lines).
         tag: Filter by primary_tag.
+        source: Filter by source (medium, notion).
         limit: Max results (max 100).
     """
     if not q and not tag:
@@ -145,9 +147,17 @@ async def search_articles(
 
         if q:
             pattern = f"%{q}%"
-            stmt = stmt.where(Article.title.ilike(pattern) | Article.header.ilike(pattern))
+            stmt = stmt.where(
+                Article.title.ilike(pattern)
+                | Article.header.ilike(pattern)
+                | Article.abstract_line1.ilike(pattern)
+                | Article.abstract_line2.ilike(pattern)
+                | Article.abstract_line3.ilike(pattern)
+            )
         if tag:
             stmt = stmt.where(Article.primary_tag == tag)
+        if source:
+            stmt = stmt.where(Article.source == source)
 
         stmt = stmt.order_by(Article.created_at.desc()).limit(limit)
         result = await session.execute(stmt)

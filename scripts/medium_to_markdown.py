@@ -117,37 +117,43 @@ def _load_medium_cookies() -> list[dict[str, str | bool]]:
     ]
 
     if uid:
-        cookies.append({
-            "name": "uid",
-            "value": uid,
-            "domain": ".medium.com",
-            "path": "/",
-            "secure": True,
-            "httpOnly": True,
-            "sameSite": "None",
-        })
+        cookies.append(
+            {
+                "name": "uid",
+                "value": uid,
+                "domain": ".medium.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "None",
+            }
+        )
 
     if cf_clearance:
-        cookies.append({
-            "name": "cf_clearance",
-            "value": cf_clearance,
-            "domain": ".medium.com",
-            "path": "/",
-            "secure": True,
-            "httpOnly": True,
-            "sameSite": "None",
-        })
+        cookies.append(
+            {
+                "name": "cf_clearance",
+                "value": cf_clearance,
+                "domain": ".medium.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "None",
+            }
+        )
 
     if cfuvid:
-        cookies.append({
-            "name": "_cfuvid",
-            "value": cfuvid,
-            "domain": ".medium.com",
-            "path": "/",
-            "secure": True,
-            "httpOnly": True,
-            "sameSite": "None",
-        })
+        cookies.append(
+            {
+                "name": "_cfuvid",
+                "value": cfuvid,
+                "domain": ".medium.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "None",
+            }
+        )
 
     return cookies
 
@@ -203,7 +209,7 @@ async def download_articles(
                 if not slug:
                     slug = f"article-{i}"
 
-                header = f"---\ntitle: \"{title}\"\nsource: {url}\n---\n\n"
+                header = f'---\ntitle: "{title}"\nsource: {url}\n---\n\n'
                 markdown = header + (result.markdown or "").strip() + "\n"
 
                 if is_paywalled(markdown):

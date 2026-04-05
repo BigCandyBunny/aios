@@ -114,9 +114,7 @@ class TestArticleModel:
 
         # Explicit undefer should load raw_markdown
         stmt_with_md = (
-            select(Article)
-            .options(undefer(Article.raw_markdown))
-            .where(Article.id == article_id)
+            select(Article).options(undefer(Article.raw_markdown)).where(Article.id == article_id)
         )
         result_with_md = await session.execute(stmt_with_md)
         fetched_with_md = result_with_md.scalar_one()

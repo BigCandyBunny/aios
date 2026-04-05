@@ -123,7 +123,7 @@ uv run alembic upgrade head 2>/dev/null || log "WARNING: Migrations skipped (may
 
 # 3. Start FastAPI
 log "Starting FastAPI server..."
-uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000 \
+uv run uvicorn aios.api.app:create_app --factory --host 0.0.0.0 --port 8000 \
     > "$LOG_DIR/fastapi.log" 2>&1 &
 echo $! > "$PID_DIR/fastapi.pid"
 log "FastAPI started (PID $(cat "$PID_DIR/fastapi.pid"), log: tmp/logs/fastapi.log)"

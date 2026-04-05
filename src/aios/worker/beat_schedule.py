@@ -31,4 +31,8 @@ def get_beat_schedule() -> dict[str, Any]:
             "task": "aios.worker.tasks.articles.download_pending",
             "schedule": 3600.0,  # 1 hour
         },
+        "notion-sync": {
+            "task": "aios.worker.tasks.notion.sync_notion_pages",
+            "schedule": 21600.0,  # 6 hours
+        },
     }

@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { getStatus, getChatHistory, getArticleStatus } from '$lib/api';
+	import { getStatus, getChatHistory, getArticleStatus, searchArticles } from '$lib/api';
 
 	let status = $state<any>(null);
 	let articleStatus = $state<any>(null);
 	let recentMessages = $state<{ role: string; content: string }[]>([]);
 	let error = $state('');
+	let searchQuery = $state('');
+	let searchResults = $state<any[]>([]);
+	let searching = $state(false);
 
 	onMount(async () => {
 		try {
@@ -21,6 +24,20 @@
 			error = err instanceof Error ? err.message : 'Failed to load status';
 		}
 	});
+
+	async function handleSearch() {
+		const q = searchQuery.trim();
+		if (!q) return;
+		searching = true;
+		try {
+			const result = await searchArticles(q);
+			searchResults = result.articles ?? [];
+		} catch {
+			searchResults = [];
+		} finally {
+			searching = false;
+		}
+	}
 </script>
 
 <div>
@@ -31,6 +48,52 @@
 	{:else if !status}
 		<p class="text-gray-400">Loading status...</p>
 	{:else}
+		<!-- Quick search -->
+		<div class="mb-6 rounded-lg border border-gray-700 bg-gray-800 p-4">
+			<form onsubmit={(e) => { e.preventDefault(); handleSearch(); }} class="flex gap-2">
+				<input
+					type="text"
+					bind:value={searchQuery}
+					placeholder="Search articles..."
+					class="flex-1 rounded border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-gray-200 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
+				/>
+				<button
+					type="submit"
+					disabled={searching}
+					class="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+				>
+					{searching ? 'Searching...' : 'Search'}
+				</button>
+			</form>
+			{#if searchResults.length > 0}
+				<ul class="mt-3 space-y-2">
+					{#each searchResults.slice(0, 5) as article}
+						<li class="text-sm">
+							<a
+								href="/articles"
+								class="text-blue-400 hover:underline"
+							>
+								{article.header ?? article.title}
+							</a>
+							{#if article.primary_tag}
+								<span class="ml-2 rounded bg-gray-700 px-1.5 py-0.5 text-xs text-gray-400">{article.primary_tag}</span>
+							{/if}
+							{#if article.abstract_line1}
+								<p class="mt-0.5 text-xs text-gray-500">{article.abstract_line1}</p>
+							{/if}
+						</li>
+					{/each}
+					{#if searchResults.length > 5}
+						<li class="text-xs text-gray-500">
+							+ {searchResults.length - 5} more results. <a href="/articles" class="text-blue-400 hover:underline">View all in Articles</a>
+						</li>
+					{/if}
+				</ul>
+			{:else if searchQuery && !searching}
+				<p class="mt-2 text-sm text-gray-500">No results found.</p>
+			{/if}
+		</div>
+
 		<!-- Stats cards -->
 		<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 			<div class="rounded-lg border border-gray-700 bg-gray-800 p-5">

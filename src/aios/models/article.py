@@ -71,6 +71,7 @@ class Article(Base):
     source_file: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     raw_markdown: Mapped[str | None] = deferred(mapped_column(Text, nullable=True))
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_paywalled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

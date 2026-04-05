@@ -55,9 +55,24 @@ class Settings(BaseSettings):
     medium_cfuvid: str = ""
     medium_bookmarks_dir: str = "data/context-hub/all_medium_reading_list_articles_html"
 
+    # Notion (accepts NOTION_DATABASE_ID or NOTION_DATABASE_IDS env var)
+    notion_api_key: str = ""
+    notion_database_id: str = ""
+    notion_database_ids: str = ""
+
+    @property
+    def notion_db_ids(self) -> list[str]:
+        """Parse Notion database IDs from either singular or plural env var.
+
+        Author: Leif Naess
+        """
+        raw = self.notion_database_ids or self.notion_database_id
+        return [db_id.strip().split("?")[0] for db_id in raw.split(",") if db_id.strip()]
+
     # n8n
     n8n_base_url: str = ""
     n8n_api_key: str = ""
+    n8n_webhook_secret: str = ""
     n8n_webhook_timeout: int = 30
 
     # Ollama

@@ -323,9 +323,7 @@ async def download_pending_articles(
         for i, article in enumerate(articles, start=1):
             try:
                 print(f"[{i}/{len(articles)}] Downloading: {article.source_url}")
-                result: Any = await crawler.arun(
-                    url=article.source_url, config=run_config
-                )
+                result: Any = await crawler.arun(url=article.source_url, config=run_config)
 
                 if not result.success:
                     logger.error(
