@@ -207,25 +207,47 @@ Deferred — already partially works via Redis sessions. Evaluate if more is nee
 
 ---
 
-## Implementation Order
-
-All three tracks start in parallel.
+## Implementation Status (2026-04-05)
 
 ```
 Track 1 (Search)     Track 2 (n8n)              Track 3 (Notion API)
 ─────────────────    ───────────────────────     ────────────────────
 1.1 Summary search   2.1 Network verification    3.1 Notion API client
+     DONE                 BLOCKED                     DONE
      │                    │                           │
      v                    v                           v
   Frontend search    2.2 Webhook receiver         Celery Beat task
+     DONE                 DONE (code)                 DONE
      │                    │                           │
      v                    v                           v
   Quick capture      2.3 RSS workflow             Hub sync pipeline
-  on dashboard
+  on dashboard            DEFERRED                    DONE (automatic)
+     DONE
 ```
 
-### Estimated scope per track
-- **Track 1**: 1 new API endpoint, 1 optional migration (btree index), frontend search enhancement. ~2-3 files changed.
-- **Track 2**: 1 new webhook endpoint, 1 n8n workflow (RSS, built in n8n UI), env var config. ~3-4 files changed in AIOS.
-- **Track 3**: 1 new service, 2 new migrations (sync_metadata + content_hash), 1 Celery task, new dependency. ~5-6 files.
+### Track 1: DONE
+- Search endpoint extended to abstract fields + source filter
+- Dashboard quick search widget
+- 7 new tests
+
+### Track 2: Code done, infra deferred
+- Webhook receiver with HMAC-SHA256 auth — implemented and tested (8 tests)
+- Network: n8n uses a remote server via Docker on 192.0.2.30, not a simple LAN service.
+  AIOS→n8n works. n8n→AIOS requires configuring the n8n workflow to reach AIOS
+  (may need Caddy/domain or n8n webhook URL configuration). See `n8n_connections_challenge.md`.
+- RSS workflow: deferred until n8n→AIOS connectivity is resolved
+
+### Track 3: DONE
+- NotionSyncService: direct httpx calls to Notion API + notion2md for markdown conversion
+- notion-client v3.0.0 SDK has broken URL construction — bypassed with raw httpx
+- 4,589 Notion articles synced (0 failures on second pass)
+- Celery Beat: sync_notion_pages every 6 hours
+- content_hash dedup: only re-summarizes when content actually changes
+- sync_metadata table persists last_sync (survives worker restarts)
+- 17 new tests
+
+### Automatic downstream (no action needed)
+- ~4,500 new Notion articles queued for Ollama summarization (articles-summarize, every 30 min)
+- Summarized articles auto-sync to context hub (articles-sync-hub, every hour)
+- Estimated processing time: ~24 hours via Beat schedule
 

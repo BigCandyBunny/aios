@@ -79,6 +79,7 @@ Phases 0-14 complete. Article ingestion pipeline operational. See `planning_docs
 | 13 | Model router integration (wire into agents) | Done |
 | 14 | Production monitoring (structured logging, Prometheus, alerts) | Done |
 | 15 | Article ingestion pipeline (Medium + Notion -> PostgreSQL -> Ollama -> context hub) | Done |
-| 16 | Articles UI, Celery Beat ongoing sync, Notion API live sync | Planned |
+| 16 | Articles UI, Celery Beat ongoing sync, Notion API live sync | Done |
+| 17 | Notion live sync, article search improvement, n8n webhook receiver | Done |
 
-327 tests across 33 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.
+359 tests across 36 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.
