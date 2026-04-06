@@ -8,7 +8,7 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 - **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation.
 - **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 8,600+ articles from Medium and Notion categorized across 22 knowledge areas.
 - **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
-- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
+- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
 - **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
 
 ## Quick Start
@@ -41,10 +41,10 @@ uv run python scripts/authorize_gmail.py
 
 ```bash
 # Recommended — single command:
-bash scripts/start_aios.sh       # Starts everything, logs in tmp/logs/
+bash scripts/start_aios.sh --dvlp  # Development: Docker DB + local app
 
-# Or via Docker (production):
-docker compose up -d --build     # Build and start all services
+# Production (all Docker):
+bash scripts/start_aios.sh --prod # Build and start all containers
 ```
 
 ### Smoke Test
@@ -61,7 +61,7 @@ uv run python scripts/smoke_test.py --telegram # Telegram agent only
 - **AI:** Pydantic AI, Anthropic Claude API (Haiku/Sonnet/Opus), Ollama (local LLMs)
 - **Frontend:** SvelteKit, TypeScript, Tailwind CSS
 - **Infrastructure:** Docker Compose, Caddy (HTTPS + reverse proxy)
-- **Integrations:** Gmail (OAuth2), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search)
+- **Integrations:** Gmail (OAuth2), Google Drive (PDF sync), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search)
 
 ## Project Structure
 
@@ -88,7 +88,7 @@ src/aios/
   worker/
     celery_app.py        # Celery factory (lazy init)
     beat_schedule.py     # Gmail check, article pipeline, Notion sync, daily briefing schedules
-    tasks/               # gmail, notify, agent_task, articles, notion, briefing
+    tasks/               # gmail, notify, agent_task, articles, notion, briefing, google_drive
   workflows/
     engine.py            # WorkflowEngine — sequential node pipeline
     base.py              # BaseNode, BaseWorkflow ABCs
@@ -107,6 +107,7 @@ src/aios/
     article_publisher.py # Summary card + INDEX.md generation
     article_repository.py # Async article DB access layer
     notion_sync.py       # Notion database sync (direct API + notion2md)
+    google_drive_sync.py # Google Drive PDF sync with 3-layer dedup
     briefing.py          # Daily briefing data gathering + formatting
     alerts.py            # Telegram alerts (rate-limited) for errors/budget/degradation
   agents/
@@ -158,6 +159,7 @@ See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 - **Credentials:** OAuth tokens encrypted at rest (Fernet), `.env` at `600` permissions
 - **Context hub:** `0-identity/` read-only, write rate limits, singleton with `asyncio.Lock`, commit audit trail
 - **PDF:** Size limits (50MB/500 pages), file hash deduplication, output delimiters
+- **Google Drive:** Read-only scope, 3-layer dedup (Drive MD5 → file SHA-256 → content SHA-256), rate limited
 - **n8n:** Workflow registry validation, local-network-only access
 - **Network:** Docker services bound to localhost, Caddy HTTPS, Tailscale VPN recommended
 - **Monitoring:** Prometheus metrics at `/metrics`, structured JSON logging in production, Telegram alerts
@@ -181,7 +183,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (377 tests)
+make test                    # run tests (396 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -194,5 +196,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors)
-uv run pytest                # 377 tests
+uv run pytest                # 396 tests
 ```

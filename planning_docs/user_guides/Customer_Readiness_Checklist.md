@@ -46,7 +46,7 @@ AIOS is a personal agentic AI system that:
 | Service | What you need | Where to get it |
 |---------|--------------|-----------------|
 | Anthropic | API key (`sk-ant-...`) | console.anthropic.com |
-| Google Cloud | OAuth 2.0 Client ID (Desktop app) | console.cloud.google.com |
+| Google Cloud | OAuth 2.0 Client ID (Desktop app), Gmail + Drive APIs enabled | console.cloud.google.com |
 | Telegram | Bot token | Talk to @BotFather on Telegram |
 | GitHub | Repository access (SSH key) | github.com |
 | n8n (optional) | Self-hosted instance | n8n.io |
@@ -106,26 +106,26 @@ Runs the FastAPI web server, Celery workers, workflow engine, and Caddy reverse 
 
 - [ ] **Start all services**
   ```bash
-  make start                  # Starts Docker, FastAPI, Celery worker, Celery Beat, frontend
+  bash scripts/start_aios.sh --dvlp  # Development: Docker DB + local app services
   ```
   Or without the frontend:
   ```bash
-  bash scripts/start_aios.sh --no-frontend
+  bash scripts/start_aios.sh --dvlp --no-frontend
   ```
   The startup script will:
-  - Stop any existing AIOS services
-  - Source `.env` and generate missing passwords
-  - Start PostgreSQL and Redis via Docker Compose
+  - Stop any existing local AIOS processes
+  - Start PostgreSQL and Redis via Docker Compose (leaves other Docker projects untouched)
   - Wait for PostgreSQL to be ready
   - Run database migrations
   - Start FastAPI on port 8000
   - Start Celery worker and Beat
   - Start the frontend dev server (unless `--no-frontend`)
 
-  To stop everything:
+  To stop:
   ```bash
-  make stop
+  bash scripts/start_aios.sh --stop
   ```
+  In development mode, `--stop` kills local processes but leaves database containers running (they hold state).
 
 - [ ] **Verify health endpoint**
   ```bash
@@ -162,7 +162,7 @@ Periodically checks your Gmail for unread emails, summarizes them with Claude, a
 - [ ] **Create Google Cloud project**
   1. Go to console.cloud.google.com
   2. Create a new project (e.g., "AIOS")
-  3. Enable the **Gmail API** (APIs & Services > Library)
+  3. Enable the **Gmail API** and **Google Drive API** (APIs & Services > Library)
   4. Configure **OAuth consent screen** (External, add yourself as test user)
   5. Create **OAuth 2.0 Client ID** (type: Desktop app)
   6. Download the JSON file
@@ -595,6 +595,7 @@ Ingests articles from Medium bookmark exports and Notion database exports into P
 | Single URL | Paste in Articles UI or `POST /api/articles/ingest` | Ad-hoc captures |
 | Bookmark batch | Re-export reading list, run `ingest_medium.py download` | Periodic catch-up |
 | Notion live sync | Celery Beat `sync_notion_pages` (every 6 hours) | Automatic |
+| Google Drive sync | Celery Beat `sync_google_drive` (every 6 hours) | Automatic |
 | n8n webhook | `POST /webhooks/n8n` with HMAC auth | External automation (RSS, etc.) |
 | Celery Beat auto | `summarize_pending` (30 min), `sync_hub` (1 hour), `download_pending` (1 hour) | Always running |
 
@@ -679,7 +680,84 @@ Adds four capabilities: (1) live Notion database sync into the article pipeline,
 | `articles-sync-hub` | Every 1 hour | Publish summary cards to context hub |
 | `articles-download` | Every 1 hour | Download pending articles |
 | `notion-sync` | Every 6 hours | Sync Notion database changes |
+| `google-drive-sync` | Every 6 hours | Sync PDFs from Google Drive folders |
 | `daily-briefing` | 07:00 UTC daily | Generate and send daily briefing |
+
+---
+
+## Phase 18: Google Drive PDF Sync
+
+### What it does
+Syncs PDF files from Google Drive folders into the article pipeline. Downloads PDFs, extracts text via PyMuPDF, and stores in both the articles table (for summarization and context hub) and documents/document_chunks tables (for page-level Q&A). 3-layer dedup prevents redundant downloads and processing.
+
+### Checklist
+
+- [ ] **Enable Google Drive API**
+  Go to console.cloud.google.com > APIs & Services > Library > Search "Google Drive API" > Enable.
+  (Gmail API should already be enabled from Phase 2.)
+
+- [ ] **Re-authorize OAuth** (adds Drive scope)
+  ```bash
+  rm credentials/token.json
+  # SSH tunnel from your local machine:
+  ssh -L 8085:localhost:8085 user@server-ip
+  # On the server:
+  uv run python scripts/authorize_gmail.py
+  ```
+  The consent screen now requests both Gmail and Drive read-only access.
+
+- [ ] **Get your Google Drive folder ID**
+  Open your target folder in Google Drive. The folder ID is the last segment of the URL:
+  `https://drive.google.com/drive/folders/<folder-id>`
+
+- [ ] **Update `.env`**
+  ```
+  GOOGLE_DRIVE_FOLDER_ID=your-folder-id
+  ```
+  For multiple folders, use comma-separated IDs:
+  ```
+  GOOGLE_DRIVE_FOLDER_IDS=folder-id-1,folder-id-2
+  ```
+
+- [ ] **Trigger manual sync**
+  ```bash
+  set -a && source .env && set +a
+  uv run celery -A aios.worker.celery_app:app call \
+    aios.worker.tasks.google_drive.sync_google_drive
+  ```
+
+- [ ] **Verify results**
+  Check worker log: `tail -20 tmp/logs/celery-worker.log`
+  Expected: `sync complete: {'created': N, ...}`
+
+- [ ] **Verify in web UI**
+  Open `http://localhost:5173/articles` — filter by source or search for a PDF title.
+
+### How it works
+1. Lists PDF files in configured Drive folders via Drive API
+2. Checks Drive MD5 checksum against stored value (skips unchanged files)
+3. Downloads file, computes SHA-256 of bytes
+4. Checks `documents.file_hash` for cross-source dedup (same PDF from web upload reuses existing Document)
+5. Checks `articles.content_hash` for content dedup (same text from any source skips Article creation)
+6. Extracts text via PyMuPDF, stores in articles + documents/document_chunks tables
+7. Downstream summarization and hub sync handled by existing Beat tasks
+
+### Dedup layers
+
+| Layer | What it checks | Effect |
+|-------|---------------|--------|
+| Drive MD5 | `sync_metadata.gdrive_md5_{file_id}` | Skips download if file unchanged |
+| File hash | `documents.file_hash` (SHA-256 of bytes) | Reuses existing Document, still creates Article |
+| Content hash | `articles.content_hash` (SHA-256 of text) | Skips entirely if same content exists from any source |
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `accessNotConfigured` | Drive API not enabled | Enable at console.cloud.google.com |
+| `insufficient scopes` | Token doesn't have Drive scope | Delete `token.json`, re-authorize |
+| `GOOGLE_DRIVE_FOLDER_ID(S) not set` | Missing env var | Set in `.env` |
+| Empty text warning | Scanned PDF (images only) | Normal — article created with empty content |
 
 ---
 
@@ -760,17 +838,16 @@ Model routing is wired into all agents:
 
 ### Running the full stack
 
-**Recommended — single command:**
+**Development:**
 ```bash
-bash scripts/start_aios.sh       # Starts everything, logs in tmp/logs/
-bash scripts/start_aios.sh --stop  # Graceful shutdown
+bash scripts/start_aios.sh --dvlp   # Docker DB + local app services
+bash scripts/start_aios.sh --stop    # Stop local processes (DB containers kept running)
 ```
 
-**Docker deployment:**
+**Production (all Docker):**
 ```bash
-docker compose up -d --build     # Build and start all services
-docker compose logs -f           # View logs
-docker compose down              # Stop all services
+bash scripts/start_aios.sh --prod   # Build and start all containers
+bash scripts/start_aios.sh --stop    # docker compose down
 ```
 
 ### Monitoring
@@ -844,6 +921,10 @@ MODEL_ROUTE_CHAT_COMPLEX=claude:sonnet
 MODEL_ROUTE_TASK=claude:opus
 MODEL_ROUTE_PDF_QA=claude:haiku
 MODEL_ROUTE_CONTEXT_SCAN=claude:haiku
+
+# Google Drive (PDF sync)
+GOOGLE_DRIVE_FOLDER_ID=             # Folder ID from Drive URL
+GOOGLE_DRIVE_FOLDER_IDS=            # Comma-separated for multiple folders
 
 # Notion (for live database sync)
 NOTION_API_KEY=                     # From notion.so/my-integrations

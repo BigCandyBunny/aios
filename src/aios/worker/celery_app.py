@@ -46,6 +46,7 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             "aios.worker.tasks.briefing",
             "aios.worker.tasks.agent_task",
             "aios.worker.tasks.notify",
+            "aios.worker.tasks.google_drive",
         ],
     )
 

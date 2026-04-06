@@ -41,4 +41,8 @@ def get_beat_schedule() -> dict[str, Any]:
             "task": "aios.worker.tasks.briefing.send_daily_briefing",
             "schedule": crontab(hour=7, minute=0),
         },
+        "google-drive-sync": {
+            "task": "aios.worker.tasks.google_drive.sync_google_drive",
+            "schedule": 21600.0,  # 6 hours
+        },
     }

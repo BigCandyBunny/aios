@@ -17,29 +17,9 @@ Step-by-step guide for testing every aspect of AIOS. Work through each section i
 
 ### Start AIOS
 ```bash
-# Use the startup script:
-bash scripts/start_aios.sh
-
-# Or start manually in separate terminals — see below
-```
-
-If starting manually, open 5 terminals and run (in order):
-
-```bash
-# Terminal 1: Infrastructure
-make up
-
-# Terminal 2: FastAPI (wait for "Application startup complete")
-uv run uvicorn aios.api.app:create_app --factory --host 127.0.0.1 --port 8000
-
-# Terminal 3: Celery worker
-uv run celery -A aios.worker.celery_app:app worker --loglevel=info
-
-# Terminal 4: Celery Beat
-uv run celery -A aios.worker.celery_app:app beat --loglevel=info
-
-# Terminal 5: Frontend
-npm --prefix frontend run dev
+bash scripts/start_aios.sh --dvlp       # Development mode
+bash scripts/start_aios.sh --dvlp --no-frontend  # Without frontend
+bash scripts/start_aios.sh --stop        # Stop services
 ```
 
 ---
@@ -73,9 +53,9 @@ npm --prefix frontend run dev
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| Connection refused on :8000 | FastAPI not running | Start uvicorn (Terminal 2) |
-| `database: error` | PostgreSQL not running | Run `make up`, check `docker compose ps` |
-| `redis: error` | Redis not running | Run `make up`, check `docker compose ps` |
+| Connection refused on :8000 | FastAPI not running | Run `bash scripts/start_aios.sh --dvlp` |
+| `database: error` | PostgreSQL not running | Run `bash scripts/start_aios.sh --dvlp`, check `docker ps` |
+| `redis: error` | Redis not running | Run `bash scripts/start_aios.sh --dvlp`, check `docker ps` |
 | `redis: not_configured` | No Redis password | Check `REDIS_PASSWORD` in `.env` |
 
 ---
@@ -503,7 +483,7 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
 
 1. **Log in to the web UI** at `http://localhost:5173`
 
-2. **Restart FastAPI** (or `bash scripts/start_aios.sh --stop && bash scripts/start_aios.sh`)
+2. **Restart FastAPI** (or `bash scripts/start_aios.sh --stop && bash scripts/start_aios.sh --dvlp`)
 
 3. **Refresh the browser** — you should **still be logged in** (session persists in Redis).
 
@@ -657,9 +637,9 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
    bash scripts/start_aios.sh --stop
    ```
 
-2. **Build and start Docker stack:**
+2. **Build and start production stack:**
    ```bash
-   docker compose up -d --build
+   bash scripts/start_aios.sh --prod
    ```
    **Expected:** All services start (postgres, redis, app, celery-worker, celery-beat, caddy).
 
@@ -680,13 +660,13 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
    curl http://localhost:8000/metrics | head -5
    ```
 
-6. **Stop Docker stack:**
+6. **Stop production stack:**
    ```bash
-   docker compose down
+   bash scripts/start_aios.sh --stop
    ```
 
 ### Skip conditions
-If you don't have Docker configured for the full stack yet, skip this test. The development setup (`bash scripts/start_aios.sh`) is the primary workflow.
+If you don't have Docker configured for the full stack yet, skip this test. Development mode (`bash scripts/start_aios.sh --dvlp`) is the primary workflow.
 
 ### Troubleshooting
 
@@ -903,6 +883,63 @@ If no articles are pending summarization or download, these tasks will complete 
 
 ---
 
+## Test 23: Google Drive PDF Sync (Phase 18)
+
+**What you're testing:** PDF files from Google Drive are synced into the article pipeline with dedup and dual storage.
+
+### Prerequisites
+- Google Drive API enabled in Google Cloud Console
+- OAuth re-authorized with Drive scope (`credentials/token.json` includes Drive)
+- `GOOGLE_DRIVE_FOLDER_ID` set in `.env`
+- At least one PDF in the configured Drive folder
+
+### Steps
+
+1. **Trigger manual sync:**
+   ```bash
+   set -a && source .env && set +a
+   uv run celery -A aios.worker.celery_app:app call \
+     aios.worker.tasks.google_drive.sync_google_drive
+   ```
+
+2. **Check worker log:**
+   ```bash
+   tail -20 tmp/logs/celery-worker.log
+   ```
+   **Expected:** `sync complete: {'created': N, 'updated': 0, 'unchanged': 0, 'failed': 0, ...}`
+
+3. **Verify articles exist:**
+   ```bash
+   curl "http://localhost:8000/api/articles?source=google_drive"
+   ```
+   **Expected:** JSON array with articles sourced from Google Drive.
+
+4. **Test idempotency:** Run the sync again.
+   **Expected:** All files show as "unchanged" (MD5 checksum matches).
+
+5. **Verify dual storage:**
+   - Articles appear in `http://localhost:5173/articles`
+   - Documents appear in `http://localhost:5173/documents`
+
+6. **Test downstream processing:** Wait for Beat tasks (or trigger manually):
+   ```bash
+   uv run celery -A aios.worker.celery_app:app call \
+     aios.worker.tasks.articles.summarize_pending
+   ```
+   **Expected:** Drive PDFs get summarized like any other article.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `accessNotConfigured` | Drive API not enabled | Enable at console.cloud.google.com |
+| `GOOGLE_DRIVE_FOLDER_ID(S) not set` | Missing env var | Set in `.env` |
+| `invalid byte sequence for encoding "UTF8"` | Null bytes in PDF text | Fixed in code — update and restart worker |
+| Empty text warning | Scanned PDF (images only) | Normal — article created but may not summarize well |
+| `insufficient scopes` | Token missing Drive scope | Delete `token.json`, re-authorize |
+
+---
+
 ## Test Summary Checklist
 
 | # | Test | Status |
@@ -929,5 +966,6 @@ If no articles are pending summarization or download, these tasks will complete 
 | 20 | Daily briefing | [ ] Pass / [ ] Fail |
 | 21 | n8n webhook receiver | [ ] Pass / [ ] Fail / [ ] Skipped |
 | 22 | Article search enhancement | [ ] Pass / [ ] Fail |
+| 23 | Google Drive PDF sync | [ ] Pass / [ ] Fail |
 
 **All tests passing = AIOS is fully operational.**

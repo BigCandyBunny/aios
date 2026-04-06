@@ -46,6 +46,7 @@ class ArticleSource(enum.StrEnum):
 
     MEDIUM = "medium"
     NOTION = "notion"
+    GOOGLE_DRIVE = "google_drive"
 
 
 class Article(Base):

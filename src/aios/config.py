@@ -69,6 +69,19 @@ class Settings(BaseSettings):
         raw = self.notion_database_ids or self.notion_database_id
         return [db_id.strip().split("?")[0] for db_id in raw.split(",") if db_id.strip()]
 
+    # Google Drive
+    google_drive_folder_id: str = ""
+    google_drive_folder_ids: str = ""
+
+    @property
+    def google_drive_folder_id_list(self) -> list[str]:
+        """Parse Google Drive folder IDs from either singular or plural env var.
+
+        Author: Leif Naess
+        """
+        raw = self.google_drive_folder_ids or self.google_drive_folder_id
+        return [fid.strip() for fid in raw.split(",") if fid.strip()]
+
     # n8n
     n8n_base_url: str = ""
     n8n_api_key: str = ""

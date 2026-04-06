@@ -81,5 +81,6 @@ Phases 0-14 complete. Article ingestion pipeline operational. See `planning_docs
 | 15 | Article ingestion pipeline (Medium + Notion -> PostgreSQL -> Ollama -> context hub) | Done |
 | 16 | Articles UI, Celery Beat ongoing sync, Notion API live sync | Done |
 | 17 | Notion live sync, article search improvement, n8n webhook receiver | Done |
+| 18 | Google Drive PDF sync (3-layer dedup, dual storage, Beat schedule) | Done |
 
-359 tests across 36 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.
+396 tests across 37 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.
