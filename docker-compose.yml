@@ -58,7 +58,7 @@ services:
       - ./credentials:/app/credentials:ro
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
-      - aios_context_hub:/app/data/context-hub
+      - ./data/context-hub:/app/data/context-hub
       - aios_frontend_build:/app/frontend/build
     depends_on:
       postgres:
@@ -83,7 +83,7 @@ services:
       - ./credentials:/app/credentials:ro
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
-      - aios_context_hub:/app/data/context-hub
+      - ./data/context-hub:/app/data/context-hub
     depends_on:
       postgres:
         condition: service_healthy
@@ -135,7 +135,6 @@ volumes:
   aios_pgdata:
   aios_redisdata:
   aios_documents:
-  aios_context_hub:
   aios_beat_schedule:
   aios_frontend_build:
   aios_caddy_data:

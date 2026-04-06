@@ -103,7 +103,7 @@ stop_services 2>/dev/null || true
 
 # 1. Start infrastructure
 log "Starting PostgreSQL and Redis..."
-docker compose up -d
+docker compose up -d postgres redis
 log "Waiting for PostgreSQL..."
 for i in $(seq 1 30); do
     if docker compose exec -T postgres pg_isready -U aios -d aios >/dev/null 2>&1; then
