@@ -158,18 +158,18 @@
 			{#if recentMessages.length === 0}
 				<p class="text-sm text-gray-500">No messages yet. Start a conversation in Chat.</p>
 			{:else}
-				<ul class="space-y-2">
+				<ul class="space-y-3">
 					{#each recentMessages as msg}
-						<li class="flex gap-2 text-sm">
+						<li class="flex gap-2">
 							<span
-								class="shrink-0 rounded px-1.5 py-0.5 text-xs font-medium
+								class="mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-xs font-medium
 									{msg.role === 'user'
 									? 'bg-blue-900 text-blue-300'
 									: 'bg-gray-700 text-gray-300'}"
 							>
 								{msg.role}
 							</span>
-							<span class="truncate text-gray-300">{msg.content}</span>
+							<span class="line-clamp-2 text-gray-300">{msg.content}</span>
 						</li>
 					{/each}
 				</ul>
