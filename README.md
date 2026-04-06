@@ -1,14 +1,15 @@
 # AIOS
 
-Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, ingests and categorizes articles from Medium and Notion, manages a knowledge store, triggers automations, and routes tasks to local LLMs for cost savings.
+Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, ingests and categorizes articles from Medium and Notion (live API sync), manages a knowledge store, triggers automations via n8n, sends daily briefings, and routes tasks to local LLMs for cost savings.
 
 ## Architecture
 
 - **Layer 1 — Scheduled Workflows:** Caddy reverse proxy, FastAPI webhook handler, Celery workers, workflow engine (Event → Nodes → Result). Celery Beat for scheduled tasks, Redis for message brokering, PostgreSQL for persistence.
 - **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation.
-- **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 6,300+ articles from Medium and Notion categorized across 22 knowledge areas.
+- **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 8,600+ articles from Medium and Notion categorized across 22 knowledge areas.
 - **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
-- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Celery Beat for ongoing sync.
+- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
+- **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
 
 ## Quick Start
 
@@ -24,7 +25,7 @@ docker compose up -d
 uv run alembic upgrade head
 ```
 
-See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 16 phases.
+See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 17 phases.
 
 ### Gmail Authorization
 
@@ -60,7 +61,7 @@ uv run python scripts/smoke_test.py --telegram # Telegram agent only
 - **AI:** Pydantic AI, Anthropic Claude API (Haiku/Sonnet/Opus), Ollama (local LLMs)
 - **Frontend:** SvelteKit, TypeScript, Tailwind CSS
 - **Infrastructure:** Docker Compose, Caddy (HTTPS + reverse proxy)
-- **Integrations:** Gmail (OAuth2), Telegram Bot API, n8n (webhook triggers), DuckDuckGo (web search)
+- **Integrations:** Gmail (OAuth2), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search)
 
 ## Project Structure
 
@@ -70,7 +71,7 @@ src/aios/
   database.py            # async SQLAlchemy engine + sessions
   logging_config.py      # JSON (production) / human-readable (dev) logging
   metrics.py             # Prometheus counters, histograms, info
-  models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk, Article
+  models/                # ORM: Event, Result, Message, ProcessedEmail, Document, DocumentChunk, Article, Briefing, SyncMetadata
   api/
     auth.py              # Redis-backed session auth middleware
     metrics_middleware.py # HTTP request latency/count recording
@@ -81,12 +82,13 @@ src/aios/
       context.py         # GET /api/context/list, /read, /config
       documents.py       # PDF management REST API
       articles.py        # Article pipeline REST API (list, search, ingest, status)
-      webhooks.py        # HMAC-validated webhook ingestion
+      briefings.py       # Daily briefing REST API (list, detail)
+      webhooks.py        # HMAC-validated webhook ingestion (generic + n8n)
       telegram.py        # Telegram webhook → chat agent
   worker/
     celery_app.py        # Celery factory (lazy init)
-    beat_schedule.py     # Gmail check + article pipeline schedules
-    tasks/               # gmail, notify, agent_task, articles
+    beat_schedule.py     # Gmail check, article pipeline, Notion sync, daily briefing schedules
+    tasks/               # gmail, notify, agent_task, articles, notion, briefing
   workflows/
     engine.py            # WorkflowEngine — sequential node pipeline
     base.py              # BaseNode, BaseWorkflow ABCs
@@ -104,6 +106,8 @@ src/aios/
     article_recategorizer.py # Context hub area classification
     article_publisher.py # Summary card + INDEX.md generation
     article_repository.py # Async article DB access layer
+    notion_sync.py       # Notion database sync (direct API + notion2md)
+    briefing.py          # Daily briefing data gathering + formatting
     alerts.py            # Telegram alerts (rate-limited) for errors/budget/degradation
   agents/
     chat_agent.py        # Sonnet chat agent (Pydantic AI)
@@ -177,7 +181,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (327 tests)
+make test                    # run tests (377 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -190,5 +194,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors)
-uv run pytest                # 327 tests
+uv run pytest                # 377 tests
 ```

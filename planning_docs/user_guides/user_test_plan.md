@@ -776,6 +776,133 @@ If no articles are pending summarization or download, these tasks will complete 
 
 ---
 
+## Test 19: Notion Live Sync (Phase 17)
+
+**What you're testing:** Automatic Notion database sync into the article pipeline.
+
+### Prerequisites
+- `NOTION_API_KEY` and `NOTION_DATABASE_ID` set in `.env`
+- Integration connected to the database in Notion (database page → `...` → Connections)
+
+### Steps
+
+1. **Trigger manual sync:**
+   ```bash
+   uv run celery -A aios.worker.celery_app:app call \
+     aios.worker.tasks.notion.sync_notion_pages
+   ```
+
+2. **Check results:**
+   ```bash
+   curl http://localhost:8000/api/articles/status
+   ```
+   **Expected:** Notion articles appear in totals.
+
+3. **Verify in web UI:**
+   Open `http://localhost:5173/articles` — filter by source or search for a Notion page title.
+
+4. **Test idempotency:** Run the sync again.
+   **Expected:** Pages with unchanged content show as "unchanged" (content hash comparison).
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `NOTION_API_KEY not set` | Missing env var | Set in `.env` |
+| `Could not find database` | Integration not connected | Add integration in Notion database settings |
+| All pages "failed" | Rate limited | Wait 1 minute, retry — rate limiting handles this |
+
+---
+
+## Test 20: Daily Briefing (Phase 17)
+
+**What you're testing:** Automated daily summary via Telegram.
+
+### Steps
+
+1. **Trigger manual briefing:**
+   ```bash
+   uv run celery -A aios.worker.celery_app:app call \
+     aios.worker.tasks.briefing.send_daily_briefing
+   ```
+
+2. **Check Telegram:** You should receive a briefing message with article stats, email count, chat activity.
+
+3. **Check API:**
+   ```bash
+   curl http://localhost:8000/api/briefings
+   ```
+   **Expected:** JSON with the stored briefing.
+
+4. **Test idempotency:** Trigger again.
+   **Expected:** Returns `"skipped": true` — same period already has a briefing.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| No Telegram message | Missing bot token or user IDs | Check `.env` |
+| Briefing shows all zeros | No activity in the 24h period | Normal if system was idle |
+
+---
+
+## Test 21: n8n Webhook Receiver (Phase 17)
+
+**What you're testing:** External systems can send article URLs to AIOS via HMAC-authenticated webhook.
+
+### Prerequisites
+- `N8N_WEBHOOK_SECRET` set in `.env`
+
+### Steps
+
+1. **Test with curl:**
+   ```bash
+   SECRET="your-n8n-webhook-secret"
+   BODY='{"type":"ingest","urls":["https://example.com/test-article"]}'
+   SIG="sha256=$(echo -n "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')"
+   curl -s -X POST http://localhost:8000/webhooks/n8n \
+     -H "Content-Type: application/json" \
+     -H "X-Signature: $SIG" \
+     -d "$BODY"
+   ```
+   **Expected:** `{"status":"accepted","registered":1,"duplicates":0}`
+
+2. **Verify invalid signature rejected:**
+   ```bash
+   curl -s -X POST http://localhost:8000/webhooks/n8n \
+     -H "Content-Type: application/json" \
+     -H "X-Signature: sha256=invalid" \
+     -d '{"type":"ingest","urls":["https://example.com"]}'
+   ```
+   **Expected:** `403 Invalid signature`
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `503 n8n webhook not configured` | Missing `N8N_WEBHOOK_SECRET` | Set in `.env` |
+| `400 Unsupported payload type` | Wrong `type` field | Only `"ingest"` is accepted |
+
+---
+
+## Test 22: Article Search Enhancement (Phase 17)
+
+**What you're testing:** Search now matches abstract fields (Type/Solves/Takeaway), not just title/header.
+
+### Steps
+
+1. **Search via web UI:**
+   Open `http://localhost:5173/articles`, search for a topic that appears in abstracts but not titles.
+
+2. **Dashboard quick search:**
+   Open `http://localhost:5173/`, use the search box at the top.
+
+3. **Search with source filter:**
+   `curl "http://localhost:8000/api/articles/search?q=python&source=notion"`
+   **Expected:** Only Notion-sourced articles returned.
+
+---
+
 ## Test Summary Checklist
 
 | # | Test | Status |
@@ -798,5 +925,9 @@ If no articles are pending summarization or download, these tasks will complete 
 | 16 | Docker deployment | [ ] Pass / [ ] Fail / [ ] Skipped |
 | 17 | Article ingestion pipeline | [ ] Pass / [ ] Fail |
 | 18 | Celery Beat article tasks | [ ] Pass / [ ] Fail |
+| 19 | Notion live sync | [ ] Pass / [ ] Fail |
+| 20 | Daily briefing | [ ] Pass / [ ] Fail |
+| 21 | n8n webhook receiver | [ ] Pass / [ ] Fail / [ ] Skipped |
+| 22 | Article search enhancement | [ ] Pass / [ ] Fail |
 
 **All tests passing = AIOS is fully operational.**

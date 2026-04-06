@@ -594,6 +594,8 @@ Ingests articles from Medium bookmark exports and Notion database exports into P
 |------|-----|------|
 | Single URL | Paste in Articles UI or `POST /api/articles/ingest` | Ad-hoc captures |
 | Bookmark batch | Re-export reading list, run `ingest_medium.py download` | Periodic catch-up |
+| Notion live sync | Celery Beat `sync_notion_pages` (every 6 hours) | Automatic |
+| n8n webhook | `POST /webhooks/n8n` with HMAC auth | External automation (RSS, etc.) |
 | Celery Beat auto | `summarize_pending` (30 min), `sync_hub` (1 hour), `download_pending` (1 hour) | Always running |
 
 ### Security notes
@@ -601,6 +603,83 @@ Ingests articles from Medium bookmark exports and Notion database exports into P
 - Untrusted article content wrapped in XML delimiters for summarization
 - Ollama summarization uses `allow_fallback=False` — no silent Claude API spend
 - ETL publisher uses a separate git clone to avoid conflicts with the agent's ContextHub
+
+---
+
+## Phase 17: Notion Live Sync, Article Search, n8n Webhook, Daily Briefing
+
+### What it does
+Adds four capabilities: (1) live Notion database sync into the article pipeline, (2) enhanced article search across summary fields, (3) n8n webhook receiver for external automation, (4) daily briefing via Telegram at 07:00 UTC.
+
+### Checklist
+
+- [ ] **Configure Notion API** in `.env`
+  1. Create an internal integration at notion.so/my-integrations
+  2. Connect the integration to your Notion database (database page → `...` menu → Connections → add your integration)
+  3. Get the database ID from the database URL (32 hex chars before `?v=`)
+  ```
+  NOTION_API_KEY=ntn_your-key-here
+  NOTION_DATABASE_ID=your-database-id
+  ```
+
+- [ ] **Verify Notion sync**
+  The Celery Beat task `sync_notion_pages` runs every 6 hours. To trigger manually:
+  ```bash
+  uv run celery -A aios.worker.celery_app:app call \
+    aios.worker.tasks.notion.sync_notion_pages
+  ```
+  Check article counts: `curl http://localhost:8000/api/articles/status`
+
+- [ ] **Configure n8n webhook** (optional) in `.env`
+  ```
+  N8N_BASE_URL=http://192.0.2.30:5678
+  N8N_WEBHOOK_SECRET=your-random-secret
+  ```
+  n8n workflows POST to `http://<aios-host>/webhooks/n8n` with HMAC-SHA256 auth.
+  See `planning_docs/n8n_workflow_setup.md` for workflow configuration.
+
+- [ ] **Verify daily briefing**
+  The briefing runs at 07:00 UTC via Celery Beat. To trigger manually:
+  ```bash
+  uv run celery -A aios.worker.celery_app:app call \
+    aios.worker.tasks.briefing.send_daily_briefing
+  ```
+  Check Telegram for the briefing message. View stored briefings:
+  `curl http://localhost:8000/api/briefings`
+
+- [ ] **Test article search**
+  Open `http://localhost:5173/articles` — search now matches title, header, and abstract fields (Type/Solves/Takeaway). Dashboard also has a quick search widget.
+
+### Notion sync details
+- Queries Notion database for pages modified since last sync
+- Converts page blocks to markdown via notion2md
+- Content hash (MD5) prevents re-summarization when content hasn't changed
+- Last sync timestamp persisted in `sync_metadata` table (survives worker restarts)
+- Rate limited: 1 concurrent request, 0.5s delay (Notion API limit: 3 req/s)
+
+### n8n webhook details
+- Endpoint: `POST /webhooks/n8n`
+- Auth: HMAC-SHA256 signature in `X-Signature` header
+- Payload: `{"type": "ingest", "urls": ["https://..."]}` (URL-only, no raw content)
+- See `planning_docs/n8n_workflow_setup.md` for RSS → AIOS workflow setup
+
+### Daily briefing details
+- Template-based (no LLM cost), covers last 24 hours
+- Content: article pipeline stats, email activity, chat count, system events
+- Idempotent: won't duplicate on Celery Beat restart (UNIQUE constraint on period)
+- Fault-tolerant: each data section fails independently
+- Stored in `briefings` table, viewable via `GET /api/briefings`
+
+### Celery Beat schedule (complete)
+
+| Task | Schedule | Description |
+|------|----------|-------------|
+| `gmail-check` | Every 15 min | Check Gmail for unread emails |
+| `articles-summarize` | Every 30 min | Summarize downloaded articles via Ollama |
+| `articles-sync-hub` | Every 1 hour | Publish summary cards to context hub |
+| `articles-download` | Every 1 hour | Download pending articles |
+| `notion-sync` | Every 6 hours | Sync Notion database changes |
+| `daily-briefing` | 07:00 UTC daily | Generate and send daily briefing |
 
 ---
 
@@ -766,9 +845,14 @@ MODEL_ROUTE_TASK=claude:opus
 MODEL_ROUTE_PDF_QA=claude:haiku
 MODEL_ROUTE_CONTEXT_SCAN=claude:haiku
 
+# Notion (for live database sync)
+NOTION_API_KEY=                     # From notion.so/my-integrations
+NOTION_DATABASE_ID=                 # 32 hex chars from database URL
+
 # n8n (optional)
 N8N_BASE_URL=                       # http://192.0.2.30:5678
 N8N_API_KEY=                        # For listing workflows
+N8N_WEBHOOK_SECRET=                 # HMAC secret for /webhooks/n8n
 N8N_WEBHOOK_TIMEOUT=30
 
 # Medium cookies (for article ingestion)
