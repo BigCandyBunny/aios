@@ -2,18 +2,28 @@
 	admin off
 }
 
-# Set DOMAIN in .env (e.g., justresults.no or aios.tail12345.ts.net)
-{$DOMAIN:localhost} {
-	# API and WebSocket — proxy to FastAPI
+# LAN access — plain HTTP for internal services (n8n, monitoring).
+# No TLS, no HSTS. Accepts requests by IP (e.g., http://192.0.2.28/).
+http:// {
 	@api path /api/* /ws/* /health /ready /webhooks/* /telegram/*
-	reverse_proxy @api app:8000
+	handle @api {
+		reverse_proxy app:8000
+	}
 
-	# Frontend — serve built static files
-	root * /srv/frontend
-	try_files {path} /index.html
-	file_server
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
+	}
 
-	# Security headers
+	log {
+		output stdout
+	}
+}
+
+# Public access — HTTPS with full security headers.
+# Set DOMAIN in .env (e.g., justresults.no or aios.tail12345.ts.net).
+{$DOMAIN:localhost} {
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
 		X-Content-Type-Options "nosniff"
@@ -22,25 +32,20 @@
 		-Server
 	}
 
-	# Rate limiting for webhook endpoints
-	@webhooks path /webhooks/*
-	rate_limit @webhooks {
-		zone webhooks {
-			key {remote_host}
-			events 60
-			window 1m
-		}
+	@api path /api/* /ws/* /health /ready /webhooks/* /telegram/*
+	handle @api {
+		reverse_proxy app:8000
 	}
 
-	# Rate limiting for health endpoints
-	@health_rate path /health /ready
-	rate_limit @health_rate {
-		zone health {
-			key {remote_host}
-			events 10
-			window 1m
-		}
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
 	}
+
+	# Note: rate_limit requires a custom Caddy build with the rate limit plugin.
+	# Webhook security relies on HMAC-SHA256 signature validation.
+	# TODO: build custom Caddy image with github.com/mholt/caddy-ratelimit
 
 	log {
 		output stdout
