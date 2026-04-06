@@ -213,15 +213,15 @@ Deferred — already partially works via Redis sessions. Evaluate if more is nee
 Track 1 (Search)     Track 2 (n8n)              Track 3 (Notion API)
 ─────────────────    ───────────────────────     ────────────────────
 1.1 Summary search   2.1 Network verification    3.1 Notion API client
-     DONE                 BLOCKED                     DONE
+     DONE                 DONE                        DONE
      │                    │                           │
      v                    v                           v
   Frontend search    2.2 Webhook receiver         Celery Beat task
-     DONE                 DONE (code)                 DONE
+     DONE                 DONE                        DONE
      │                    │                           │
      v                    v                           v
   Quick capture      2.3 RSS workflow             Hub sync pipeline
-  on dashboard            DEFERRED                    DONE (automatic)
+  on dashboard            READY (build in n8n UI)     DONE (automatic)
      DONE
 ```
 
@@ -230,12 +230,14 @@ Track 1 (Search)     Track 2 (n8n)              Track 3 (Notion API)
 - Dashboard quick search widget
 - 7 new tests
 
-### Track 2: Code done, infra deferred
+### Track 2: DONE (code + infra), RSS workflow ready to build
 - Webhook receiver with HMAC-SHA256 auth — implemented and tested (8 tests)
-- Network: n8n uses a remote server via Docker on 192.0.2.30, not a simple LAN service.
-  AIOS→n8n works. n8n→AIOS requires configuring the n8n workflow to reach AIOS
-  (may need Caddy/domain or n8n webhook URL configuration). See `n8n_connections_challenge.md`.
-- RSS workflow: deferred until n8n→AIOS connectivity is resolved
+- Network verified 2026-04-06: AIOS↔n8n bidirectional over LAN
+  - AIOS→n8n: `http://192.0.2.30:5678` (direct Docker port)
+  - n8n→AIOS: `http://192.0.2.28/health` (via Caddy HTTP on port 80)
+- Caddy fixed: separate LAN HTTP block (no TLS) + public HTTPS block (full security)
+- `N8N_BASE_URL` and `N8N_WEBHOOK_SECRET` configured in `.env`
+- RSS workflow: documented in `n8n_workflow_setup.md`, ready to build in n8n UI
 
 ### Track 3: DONE
 - NotionSyncService: direct httpx calls to Notion API + notion2md for markdown conversion
