@@ -17,6 +17,7 @@ class Base(DeclarativeBase):
 
 # Register all models — import order matters for relationship resolution.
 from aios.models.article import Article as Article  # noqa: E402
+from aios.models.briefing import Briefing as Briefing  # noqa: E402
 from aios.models.document import Document as Document  # noqa: E402
 from aios.models.document import DocumentChunk as DocumentChunk  # noqa: E402
 from aios.models.email_tracker import ProcessedEmail as ProcessedEmail  # noqa: E402

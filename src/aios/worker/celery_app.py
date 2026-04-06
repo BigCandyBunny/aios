@@ -43,6 +43,7 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             "aios.worker.tasks.gmail",
             "aios.worker.tasks.articles",
             "aios.worker.tasks.notion",
+            "aios.worker.tasks.briefing",
             "aios.worker.tasks.agent_task",
             "aios.worker.tasks.notify",
         ],
