@@ -39,9 +39,14 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         task_acks_late=True,
         worker_prefetch_multiplier=1,
         beat_schedule=get_beat_schedule(),
+        include=[
+            "aios.worker.tasks.gmail",
+            "aios.worker.tasks.articles",
+            "aios.worker.tasks.notion",
+            "aios.worker.tasks.agent_task",
+            "aios.worker.tasks.notify",
+        ],
     )
-
-    app.autodiscover_tasks(["aios.worker.tasks"])
 
     return app
 
