@@ -103,6 +103,11 @@ bash scripts/start_aios.sh --stop        # Stop services
 
 **What you're testing:** Two-way conversation with the AI agent via Telegram.
 
+### Prerequisites
+- Tailscale Funnel running (`sudo tailscale funnel --bg 8000`) or Caddy with public domain
+- Telegram webhook registered: `bash scripts/register_telegram_webhook.sh https://<your-url>`
+- `WEBHOOK_SECRET` set in `.env`
+
 ### Steps
 
 1. Run the Telegram smoke test:
@@ -140,6 +145,8 @@ Send each message to your bot and verify the response:
 |---------|-------|-----|
 | Timeout waiting for message | You didn't send a message fast enough | Run again, send within 60 seconds |
 | `Chat agent failed` | API key or model issue | Check `ANTHROPIC_API_KEY`, check terminal logs |
+| Bot doesn't reply (webhook) | Webhook not registered or HTTPS not reachable | Run `register_telegram_webhook.sh`, verify Funnel: `tailscale funnel status` |
+| `Webhook secret not configured` | Missing `WEBHOOK_SECRET` in `.env` | Set it and restart |
 | Bot doesn't reply | Script completed but Telegram didn't deliver | Check internet, try again |
 
 ---
@@ -641,7 +648,8 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
    ```bash
    bash scripts/start_aios.sh --prod
    ```
-   **Expected:** All services start (postgres, redis, app, celery-worker, celery-beat, caddy).
+   **Expected:** All services start (postgres, redis, app, celery-worker, celery-beat).
+   Note: Caddy is optional — add `--caddy` flag if using Caddy instead of Tailscale Funnel.
 
 3. **Check service health:**
    ```bash
@@ -675,6 +683,7 @@ If you don't have Docker configured for the full stack yet, skip this test. Deve
 | Build fails on frontend | Missing `package-lock.json` | Run `npm --prefix frontend install` first |
 | App can't connect to DB | `POSTGRES_HOST` wrong | Don't override in `.env` — docker-compose sets it |
 | Caddy 502 error | App not ready | Wait 30 seconds, check `docker compose logs app` |
+| Caddy port 443 conflict | Tailscale Funnel using 443 | Use `--prod` without `--caddy` (Funnel handles HTTPS) |
 
 ---
 

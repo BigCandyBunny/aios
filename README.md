@@ -25,7 +25,7 @@ docker compose up -d
 uv run alembic upgrade head
 ```
 
-See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 17 phases.
+See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 18 phases.
 
 ### Gmail Authorization
 
@@ -43,8 +43,11 @@ uv run python scripts/authorize_gmail.py
 # Recommended — single command:
 bash scripts/start_aios.sh --dvlp  # Development: Docker DB + local app
 
-# Production (all Docker):
+# Production (all Docker, Tailscale Funnel for HTTPS):
 bash scripts/start_aios.sh --prod # Build and start all containers
+
+# Production with Caddy reverse proxy (instead of Tailscale):
+bash scripts/start_aios.sh --prod --caddy
 ```
 
 ### Smoke Test
@@ -161,7 +164,7 @@ See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 - **PDF:** Size limits (50MB/500 pages), file hash deduplication, output delimiters
 - **Google Drive:** Read-only scope, 3-layer dedup (Drive MD5 → file SHA-256 → content SHA-256), rate limited
 - **n8n:** Workflow registry validation, local-network-only access
-- **Network:** Docker services bound to localhost, Caddy HTTPS, Tailscale VPN recommended
+- **Network:** Docker services bound to localhost, Tailscale Funnel for HTTPS (Caddy optional via `--caddy` flag)
 - **Monitoring:** Prometheus metrics at `/metrics`, structured JSON logging in production, Telegram alerts
 
 ## Model Routing

@@ -39,7 +39,8 @@ AIOS is a personal agentic AI system that:
 | Docker + Docker Compose | Latest | PostgreSQL and Redis |
 | Node.js | 20+ | Frontend build (web UI) |
 | Git | 2.x | Version control, context hub |
-| Caddy | 2.x | Reverse proxy with HTTPS |
+| Tailscale | Latest | VPN + Funnel for HTTPS (recommended) |
+| Caddy | 2.x | Reverse proxy with HTTPS (optional, alternative to Tailscale) |
 
 ### Accounts and API Keys
 
@@ -133,12 +134,24 @@ Runs the FastAPI web server, Celery workers, workflow engine, and Caddy reverse 
   # Expected: {"status": "ok"}
   ```
 
-- [ ] **Install and configure Caddy**
+- [ ] **Set up external HTTPS access** (choose one):
+
+  **Option A: Tailscale Funnel (recommended)**
+  ```bash
+  curl -fsSL https://tailscale.com/install.sh | sh
+  sudo tailscale up
+  sudo tailscale funnel --bg 8000
+  tailscale funnel status
+  ```
+  This gives you a public URL like `https://dvlp.<tailnet>.ts.net` with automatic TLS. No domain or Caddy needed.
+
+  **Option B: Caddy reverse proxy**
   ```bash
   sudo cp Caddyfile /etc/caddy/Caddyfile
   sudo systemctl restart caddy
+  bash scripts/start_aios.sh --prod --caddy
   ```
-  Caddy provides automatic HTTPS and proxies to both FastAPI and the frontend.
+  Requires a public domain with DNS pointing to your server.
 
 - [ ] **Configure webhook secret** in `.env`
   ```
@@ -792,6 +805,9 @@ For production deployment via Docker:
   ```
 - [ ] **Register Telegram webhook**
   ```bash
+  # With Tailscale Funnel:
+  bash scripts/register_telegram_webhook.sh https://dvlp.<tailnet>.ts.net
+  # With Caddy + domain:
   bash scripts/register_telegram_webhook.sh https://justresults.no
   ```
 - [ ] **Install systemd service** (optional)
@@ -846,8 +862,9 @@ bash scripts/start_aios.sh --stop    # Stop local processes (DB containers kept 
 
 **Production (all Docker):**
 ```bash
-bash scripts/start_aios.sh --prod   # Build and start all containers
-bash scripts/start_aios.sh --stop    # docker compose down
+bash scripts/start_aios.sh --prod          # Build and start all containers
+bash scripts/start_aios.sh --prod --caddy  # Include Caddy reverse proxy
+bash scripts/start_aios.sh --stop          # docker compose down
 ```
 
 ### Monitoring
@@ -950,17 +967,34 @@ CONTEXT_HUB_ETL_CLONE_PATH=data/etl-context-hub
 ADMIN_PASSWORD=                     # For web UI login
 
 # Webhooks
-WEBHOOK_SECRET=                     # For Telegram and generic webhooks
+WEBHOOK_SECRET=                     # For Telegram webhook validation
+
+# Celery Beat schedule intervals (seconds, all optional — defaults shown)
+GMAIL_CHECK_INTERVAL_SECONDS=900    # 15 minutes
+SCHEDULE_ARTICLES_SUMMARIZE=1800    # 30 minutes
+SCHEDULE_ARTICLES_SYNC_HUB=3600    # 1 hour
+SCHEDULE_ARTICLES_DOWNLOAD=3600    # 1 hour
+SCHEDULE_NOTION_SYNC=21600         # 6 hours
+SCHEDULE_GOOGLE_DRIVE_SYNC=21600   # 6 hours
+
+# Daily briefing timing (UTC, optional — defaults shown)
+DAILY_BRIEFING_HOUR=7
+DAILY_BRIEFING_MINUTE=0
 
 # CORS (comma-separated origins for production)
 CORS_ORIGINS=http://localhost:5173  # Add production domain
 
-# Domain (used by Caddy for HTTPS)
-DOMAIN=localhost                    # Set to your domain in production
+# Domain (used by Caddy for HTTPS, not needed with Tailscale Funnel)
+DOMAIN=localhost                    # Set to your domain if using Caddy
 
 # Application
 AIOS_ENV=development                # Set to "production" for JSON logs, secure cookies
 LOG_LEVEL=INFO
+
+# Tailscale Funnel (no env vars needed — managed at OS level)
+# Setup: sudo tailscale funnel --bg 8000
+# Status: tailscale funnel status
+# URL: https://<machine>.<tailnet>.ts.net
 ```
 
 ---
