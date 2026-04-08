@@ -29,6 +29,8 @@ def _make_mock_claude(summary: str = "Test summary") -> MagicMock:
     mock = MagicMock()
     mock.summarize_email.return_value = summary
     mock.summarize_batch.return_value = summary
+    mock.asummarize_email = AsyncMock(return_value=summary)
+    mock.asummarize_batch = AsyncMock(return_value=summary)
     return mock
 
 
@@ -89,8 +91,8 @@ class TestSummarizeNode:
         result = await node.execute(ctx)
 
         assert result["summary"] == "Single summary"
-        claude.summarize_email.assert_called_once()
-        claude.summarize_batch.assert_not_called()
+        claude.asummarize_email.assert_called_once()
+        claude.asummarize_batch.assert_not_called()
 
     @pytest.mark.anyio
     async def test_multiple_emails_uses_batch(self) -> None:
@@ -107,7 +109,7 @@ class TestSummarizeNode:
         result = await node.execute(ctx)
 
         assert result["summary"] == "Batch summary"
-        claude.summarize_batch.assert_called_once()
+        claude.asummarize_batch.assert_called_once()
 
     @pytest.mark.anyio
     async def test_no_emails(self) -> None:

@@ -80,7 +80,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
     volumes:
-      - ./credentials:/app/credentials:ro
+      - ./credentials:/app/credentials
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
       - ./data/context-hub:/app/data/context-hub

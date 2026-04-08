@@ -70,13 +70,13 @@ class SummarizeNode(BaseNode):
 
         if len(emails) == 1:
             email = emails[0]
-            context["summary"] = self._claude.summarize_email(
+            context["summary"] = await self._claude.asummarize_email(
                 subject=email["subject"],
                 sender=email["sender"],
                 body=email["body"],
             )
         else:
-            context["summary"] = self._claude.summarize_batch(emails)
+            context["summary"] = await self._claude.asummarize_batch(emails)
 
         logger.info("SummarizeNode: summarized %d emails", len(emails))
         return context

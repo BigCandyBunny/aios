@@ -298,9 +298,9 @@ start_prod() {
 # Record mode so --stop knows what to tear down
 echo "$MODE" > "$MODE_FILE"
 
-# Clean up local processes on Ctrl+C (dvlp only)
+# Clean up local processes on Ctrl+C / SIGTERM (dvlp only)
 if [ "$MODE" = "dvlp" ]; then
-    trap stop_dvlp EXIT
+    trap 'stop_dvlp; exit 0' INT TERM
 fi
 
 case "$MODE" in
@@ -310,5 +310,8 @@ esac
 
 # Keep running until Ctrl+C (dvlp foreground processes)
 if [ "$MODE" = "dvlp" ]; then
-    wait
+    # Wait for any child to exit; re-enter wait to keep script alive
+    while true; do
+        wait -n 2>/dev/null || break
+    done
 fi

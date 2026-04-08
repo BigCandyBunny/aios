@@ -121,8 +121,47 @@ class ClaudeService:
             logger.exception("Claude API error in batch summarization")
             raise
 
+    async def asummarize_email(self, subject: str, sender: str, body: str) -> str:
+        """Async version of summarize_email for use in async contexts.
+
+        Author: Leif Naess
+        """
+        user_content = f"From: {sender}\nSubject: {subject}\n\n{body}"
+
+        if self._router is not None:
+            return await self._asummarize_via_router(
+                user_content, SUMMARIZE_SYSTEM_PROMPT, max_tokens=512
+            )
+
+        return self.summarize_email(subject=subject, sender=sender, body=body)
+
+    async def asummarize_batch(
+        self, emails: list[dict[str, str]], max_per_summary: int = 5
+    ) -> str:
+        """Async version of summarize_batch for use in async contexts.
+
+        Author: Leif Naess
+        """
+        combined = []
+        for i, email in enumerate(emails[:max_per_summary], 1):
+            combined.append(
+                f"--- Email {i} ---\n"
+                f"From: {email.get('sender', 'unknown')}\n"
+                f"Subject: {email.get('subject', '(no subject)')}\n\n"
+                f"{email.get('body', '')}\n"
+            )
+
+        user_content = "\n".join(combined)
+
+        if self._router is not None:
+            return await self._asummarize_via_router(
+                user_content, BATCH_SUMMARIZE_SYSTEM_PROMPT, max_tokens=1024
+            )
+
+        return self.summarize_batch(emails=emails, max_per_summary=max_per_summary)
+
     def _summarize_via_router(self, user_content: str, system_prompt: str, max_tokens: int) -> str:
-        """Route summarization through the ModelRouter.
+        """Route summarization through the ModelRouter (sync wrapper).
 
         Author: Leif Naess
         """
@@ -139,6 +178,32 @@ class ClaudeService:
                 system=system_prompt,
                 max_tokens=max_tokens,
             )
+        )
+
+        logger.info(
+            "Summarization routed to %s:%s (fallback=%s)",
+            result.provider,
+            result.model,
+            result.fallback_used,
+        )
+        return result.text
+
+    async def _asummarize_via_router(
+        self, user_content: str, system_prompt: str, max_tokens: int
+    ) -> str:
+        """Route summarization through the ModelRouter (async).
+
+        Author: Leif Naess
+        """
+        from aios.services.model_router import TaskType
+
+        assert self._router is not None
+
+        result = await self._router.complete(
+            task_type=TaskType.SUMMARIZE,
+            messages=[{"role": "user", "content": user_content}],
+            system=system_prompt,
+            max_tokens=max_tokens,
         )
 
         logger.info(
