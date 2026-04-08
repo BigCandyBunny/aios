@@ -43,6 +43,17 @@ class Settings(BaseSettings):
     token_encryption_key: str = ""
     gmail_check_interval_seconds: int = 900
 
+    # Celery Beat schedule intervals (seconds)
+    schedule_articles_summarize: int = 1800  # 30 minutes
+    schedule_articles_sync_hub: int = 3600  # 1 hour
+    schedule_articles_download: int = 3600  # 1 hour
+    schedule_notion_sync: int = 21600  # 6 hours
+    schedule_google_drive_sync: int = 21600  # 6 hours
+
+    # Daily briefing timing (UTC)
+    daily_briefing_hour: int = 7
+    daily_briefing_minute: int = 0
+
     # Context Hub
     context_hub_repo_url: str = ""
     context_hub_local_path: str = "data/context-hub"

@@ -5,6 +5,7 @@
 #   bash scripts/start_aios.sh --dvlp              # Development mode
 #   bash scripts/start_aios.sh --dvlp --no-frontend # Dev without frontend
 #   bash scripts/start_aios.sh --prod               # Production (all Docker)
+#   bash scripts/start_aios.sh --prod --caddy       # Production with Caddy reverse proxy
 #   bash scripts/start_aios.sh --stop               # Stop whatever is running
 #
 # Development (--dvlp):
@@ -33,14 +34,16 @@ MODE_FILE="$PROJECT_DIR/tmp/.aios_mode"
 MODE=""
 NO_FRONTEND=false
 STOP=false
+WITH_CADDY=false
 
 for arg in "$@"; do
     case $arg in
         --dvlp) MODE="dvlp" ;;
         --prod) MODE="prod" ;;
         --no-frontend) NO_FRONTEND=true ;;
+        --caddy) WITH_CADDY=true ;;
         --stop) STOP=true ;;
-        *) echo "Unknown option: $arg"; echo "Usage: start_aios.sh {--dvlp|--prod} [--no-frontend] [--stop]"; exit 1 ;;
+        *) echo "Unknown option: $arg"; echo "Usage: start_aios.sh {--dvlp|--prod} [--no-frontend] [--caddy] [--stop]"; exit 1 ;;
     esac
 done
 
@@ -261,7 +264,12 @@ start_prod() {
     stop_local_processes 2>/dev/null || true
 
     log "Starting AIOS in production mode (all Docker)..."
-    docker compose up -d --build
+    if [ "$WITH_CADDY" = true ]; then
+        log "Including Caddy reverse proxy..."
+        docker compose --profile caddy up -d --build
+    else
+        docker compose up -d --build
+    fi
 
     wait_for_postgres "docker compose exec -T postgres pg_isready -U ${POSTGRES_USER:-aios} -d ${POSTGRES_DB:-aios}"
 
@@ -281,7 +289,9 @@ start_prod() {
     log "AIOS is running (production mode)."
     log ""
     log "  API:      http://localhost:8000"
-    log "  Caddy:    https://${DOMAIN:-localhost}"
+    if [ "$WITH_CADDY" = true ]; then
+        log "  Caddy:    https://${DOMAIN:-localhost}"
+    fi
     log "  Health:   http://localhost:8000/health"
     log ""
     log "  All services running in Docker."
