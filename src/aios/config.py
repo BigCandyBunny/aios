@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     # Celery Beat — reading list scrape interval (seconds)
     schedule_articles_reading_list: int = 86400  # 24 hours
 
+    # Article summarization — emit ~80-token expanded summary only above this
+    # word count. Below the threshold, the standard 3-line abstract is enough
+    # and the expanded fence would be filler.
+    summary_expanded_word_threshold: int = 2000
+
     # Notion (accepts NOTION_DATABASE_ID or NOTION_DATABASE_IDS env var)
     notion_api_key: str = ""
     notion_database_id: str = ""

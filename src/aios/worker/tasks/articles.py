@@ -53,11 +53,14 @@ def summarize_pending(self: object) -> dict[str, object]:
         if not articles:
             return {"success": True, "summarized": 0, "failed": 0}
 
-        batch = [(a.id, a.title, a.raw_markdown or "") for a in articles]
+        threshold = settings.summary_expanded_word_threshold
+        batch = [(a.id, a.title, a.raw_markdown or "", a.word_count > threshold) for a in articles]
+        expanded_model = settings.model_route_summarize
 
         async def on_result(article_id: int, result: SummarizationResult) -> None:
             async with session_factory() as sess:
                 status = SummarizeStatus.COMPLETED if result.success else SummarizeStatus.FAILED
+                model_tag = expanded_model if result.summary_expanded is not None else None
                 await update_summarization_result(
                     sess,
                     article_id,
@@ -68,6 +71,8 @@ def summarize_pending(self: object) -> dict[str, object]:
                     primary_tag=result.primary_tag,
                     summarize_status=status,
                     error_message=result.error if not result.success else None,
+                    summary_expanded=result.summary_expanded,
+                    summary_expanded_model=model_tag,
                 )
                 await sess.commit()
 

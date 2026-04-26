@@ -82,6 +82,8 @@ class Article(Base):
     abstract_line1: Mapped[str | None] = mapped_column(String(500), nullable=True)
     abstract_line2: Mapped[str | None] = mapped_column(String(500), nullable=True)
     abstract_line3: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    summary_expanded: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_expanded_model: Mapped[str | None] = mapped_column(String(50), nullable=True)
     primary_tag: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
 
     # Pipeline status

@@ -149,3 +149,28 @@ class TestOutputVerbosity:
 
         with pytest.raises(ValidationError):
             Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+class TestSummaryExpandedThreshold:
+    """Tests for the SUMMARY_EXPANDED_WORD_THRESHOLD setting.
+
+    Author: Leif Naess
+    """
+
+    def test_default_is_2000(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Threshold defaults to 2000 words when env var is unset."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.delenv("SUMMARY_EXPANDED_WORD_THRESHOLD", raising=False)
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        assert settings.summary_expanded_word_threshold == 2000
+
+    def test_env_override_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Env var SUMMARY_EXPANDED_WORD_THRESHOLD overrides the default."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.setenv("SUMMARY_EXPANDED_WORD_THRESHOLD", "1500")
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        assert settings.summary_expanded_word_threshold == 1500

@@ -254,6 +254,81 @@ class TestUpdateSummarizationResult:
         assert fetched.summarized_at is not None
 
 
+class TestUpdateSummarizationResultExpanded:
+    """Tests for the ``summary_expanded`` / ``summary_expanded_model`` write path.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_writes_expanded_fields_when_provided(self, session: AsyncSession) -> None:
+        """Both summary_expanded and summary_expanded_model persist when supplied."""
+        article = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://medium.com/p/expanded-summary",
+            url_hash="e" * 64,
+            download_status=DownloadStatus.COMPLETED,
+        )
+        session.add(article)
+        await session.commit()
+        article_id = article.id
+
+        expanded_block = (
+            "Claim: pgvector hits 10ms p99 at 1M rows.\n"
+            "Number: ~10x cheaper than Pinecone at this scale.\n"
+            "Caveat: only with HNSW index, not IVFFlat.\n"
+            "Reach for: when you already operate Postgres."
+        )
+        await update_summarization_result(
+            session,
+            article_id,
+            header="pgvector at scale",
+            abstract_line1="Type: tutorial",
+            abstract_line2="Solves: vector DB selection",
+            abstract_line3="Takeaway: Postgres is enough",
+            primary_tag="ai-ml",
+            summarize_status=SummarizeStatus.COMPLETED,
+            summary_expanded=expanded_block,
+            summary_expanded_model="ollama:qwen3:8b",
+        )
+        await session.commit()
+
+        stmt = select(Article).where(Article.id == article_id)
+        fetched = (await session.execute(stmt)).scalar_one()
+        assert fetched.summary_expanded == expanded_block
+        assert fetched.summary_expanded_model == "ollama:qwen3:8b"
+
+    @pytest.mark.anyio
+    async def test_leaves_expanded_fields_null_when_omitted(self, session: AsyncSession) -> None:
+        """Omitting the expanded kwargs leaves both columns NULL."""
+        article = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://medium.com/p/no-expansion",
+            url_hash="f" * 64,
+            download_status=DownloadStatus.COMPLETED,
+        )
+        session.add(article)
+        await session.commit()
+        article_id = article.id
+
+        await update_summarization_result(
+            session,
+            article_id,
+            header="Short post",
+            abstract_line1="Type: think-piece",
+            abstract_line2="Solves: nothing",
+            abstract_line3="Takeaway: skip it",
+            primary_tag="other",
+            summarize_status=SummarizeStatus.COMPLETED,
+        )
+        await session.commit()
+
+        stmt = select(Article).where(Article.id == article_id)
+        fetched = (await session.execute(stmt)).scalar_one()
+        assert fetched.summary_expanded is None
+        assert fetched.summary_expanded_model is None
+
+
 class TestGetPendingSummarization:
     """Tests for get_pending_summarization.
 

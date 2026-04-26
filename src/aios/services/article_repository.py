@@ -268,6 +268,8 @@ async def update_summarization_result(
     primary_tag: str,
     summarize_status: SummarizeStatus,
     error_message: str | None = None,
+    summary_expanded: str | None = None,
+    summary_expanded_model: str | None = None,
 ) -> None:
     """Update an article after summarization attempt.
 
@@ -283,6 +285,12 @@ async def update_summarization_result(
         primary_tag: Category tag for folder organization.
         summarize_status: New summarization status.
         error_message: Error message if summarization failed.
+        summary_expanded: Optional ~80-token rich abstract emitted by the
+            summarizer when the article exceeds the word-count threshold.
+        summary_expanded_model: Identifier of the model that produced
+            ``summary_expanded`` (e.g. ``ollama:qwen3:8b``). Required when
+            ``summary_expanded`` is non-None so the row remains
+            self-describing for later selective regeneration.
     """
     now = datetime.now(UTC)
     stmt = (
@@ -296,6 +304,8 @@ async def update_summarization_result(
             primary_tag=primary_tag,
             summarize_status=summarize_status,
             error_message=error_message,
+            summary_expanded=summary_expanded,
+            summary_expanded_model=summary_expanded_model,
             summarized_at=now,
             updated_at=now,
         )

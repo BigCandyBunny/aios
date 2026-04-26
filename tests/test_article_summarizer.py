@@ -3,10 +3,17 @@
 Author: Leif Naess
 """
 
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
 from aios.services.article_summarizer import (
+    SYSTEM_PROMPT,
+    batch_summarize,
     build_user_prompt,
     parse_llm_response,
     resolve_tag,
+    summarize_article,
 )
 
 
@@ -169,3 +176,172 @@ class TestBuildUserPrompt:
         prompt = build_user_prompt("Title", "")
         assert "<article-content>" in prompt
         assert "Title: Title" in prompt
+
+
+class TestParseLlmResponseExpanded:
+    """Tests for the optional ``expanded`` fenced block in LLM output.
+
+    Author: Leif Naess
+    """
+
+    def test_response_without_fence_yields_none(self) -> None:
+        """A standard 5-line response leaves summary_expanded as None."""
+        response = (
+            "PostgreSQL pgvector: Semantic Search Without a Vector DB\n"
+            "Type: Technical tutorial on embedding storage\n"
+            "Solves: Eliminates need for dedicated vector databases\n"
+            "Takeaway: pgvector matches Pinecone at small scale\n"
+            "ai-ml"
+        )
+        result = parse_llm_response(response)
+        assert result.success
+        assert result.summary_expanded is None
+
+    def test_response_with_fence_captures_block_verbatim(self) -> None:
+        """A response with ```expanded fence stores the four lines as one string."""
+        response = (
+            "PostgreSQL pgvector: Semantic Search Without a Vector DB\n"
+            "Type: Technical tutorial on embedding storage\n"
+            "Solves: Eliminates need for dedicated vector databases\n"
+            "Takeaway: pgvector matches Pinecone at small scale\n"
+            "ai-ml\n"
+            "```expanded\n"
+            "Claim: pgvector hits 10ms p99 at 1M rows on a single node.\n"
+            "Number: ~10x cheaper than Pinecone at this scale.\n"
+            "Caveat: only with HNSW index, not IVFFlat.\n"
+            "Reach for: when you already operate Postgres in production.\n"
+            "```"
+        )
+        result = parse_llm_response(response)
+        assert result.success
+        assert result.summary_expanded is not None
+        assert "10ms p99" in result.summary_expanded
+        assert "HNSW" in result.summary_expanded
+        assert "Reach for" in result.summary_expanded
+        # Block content captured verbatim — the fence markers themselves are stripped
+        assert "```" not in result.summary_expanded
+
+    def test_malformed_fence_no_close_yields_none(self) -> None:
+        """A fence with no closing ``` does not crash and yields None."""
+        response = (
+            "Title\n"
+            "Type: x\n"
+            "Solves: y\n"
+            "Takeaway: z\n"
+            "ai-ml\n"
+            "```expanded\n"
+            "Claim: missing closing fence here"
+        )
+        result = parse_llm_response(response)
+        # Base 5-line parse still succeeds; expanded simply absent
+        assert result.success
+        assert result.summary_expanded is None
+
+
+class TestBuildUserPromptExpanded:
+    """Tests for the ``expanded`` flag on build_user_prompt.
+
+    Author: Leif Naess
+    """
+
+    def test_expanded_true_emits_yes_tag(self) -> None:
+        """build_user_prompt(..., expanded=True) injects <expanded-summary>yes</...>."""
+        prompt = build_user_prompt("Title", "Body", expanded=True)
+        assert "<expanded-summary>yes</expanded-summary>" in prompt
+
+    def test_expanded_false_emits_no_tag(self) -> None:
+        """build_user_prompt(..., expanded=False) injects <expanded-summary>no</...>."""
+        prompt = build_user_prompt("Title", "Body", expanded=False)
+        assert "<expanded-summary>no</expanded-summary>" in prompt
+
+    def test_default_is_no_expanded(self) -> None:
+        """Existing callers that omit ``expanded`` get no-expansion behavior."""
+        prompt = build_user_prompt("Title", "Body")
+        assert "<expanded-summary>no</expanded-summary>" in prompt
+
+
+class TestSystemPromptExpandedRules:
+    """Tests for the SYSTEM_PROMPT instructions covering the expanded block.
+
+    Author: Leif Naess
+    """
+
+    def test_prompt_mentions_conditional_emission(self) -> None:
+        """SYSTEM_PROMPT must instruct conditional emission of the expanded block."""
+        assert "<expanded-summary>" in SYSTEM_PROMPT
+        assert "yes" in SYSTEM_PROMPT
+        assert "```expanded" in SYSTEM_PROMPT
+
+    def test_prompt_mentions_four_line_shape(self) -> None:
+        """SYSTEM_PROMPT documents the 4-line A/B/C/D structure inside the fence."""
+        # The fence body should describe four lines; we check for the shape markers
+        # without being brittle about exact wording.
+        lower = SYSTEM_PROMPT.lower()
+        assert "claim" in lower or "thesis" in lower
+        assert "number" in lower or "example" in lower or "artefact" in lower
+        assert "caveat" in lower or "limit" in lower or "scope" in lower
+        assert "reach for" in lower or "when a reader" in lower
+
+
+class TestSummarizeArticleExpanded:
+    """Tests that summarize_article threads ``expanded`` through to the user prompt.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_threads_expanded_flag_to_router_messages(self) -> None:
+        """summarize_article(expanded=True) sends a prompt containing the yes tag."""
+        router = MagicMock()
+        router.complete = AsyncMock(
+            return_value=MagicMock(
+                text="T\nType: x\nSolves: y\nTakeaway: z\nai-ml",
+            )
+        )
+        await summarize_article(router, "Title", "Body", expanded=True)
+        sent = router.complete.call_args.kwargs["messages"][0]["content"]
+        assert "<expanded-summary>yes</expanded-summary>" in sent
+
+    @pytest.mark.anyio
+    async def test_default_does_not_request_expansion(self) -> None:
+        """summarize_article without ``expanded`` defaults to no-expansion behavior."""
+        router = MagicMock()
+        router.complete = AsyncMock(
+            return_value=MagicMock(
+                text="T\nType: x\nSolves: y\nTakeaway: z\nai-ml",
+            )
+        )
+        await summarize_article(router, "Title", "Body")
+        sent = router.complete.call_args.kwargs["messages"][0]["content"]
+        assert "<expanded-summary>no</expanded-summary>" in sent
+
+
+class TestBatchSummarizeExpanded:
+    """Tests that batch_summarize routes per-article ``expanded`` flags to the router.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_per_article_expanded_threaded_to_router(self) -> None:
+        """Each article's ``expanded`` flag is reflected in its own user prompt."""
+        captured: list[str] = []
+
+        async def fake_complete(**kwargs: object) -> MagicMock:
+            messages = kwargs["messages"]
+            assert isinstance(messages, list)
+            captured.append(messages[0]["content"])  # type: ignore[index]
+            return MagicMock(text="T\nType: x\nSolves: y\nTakeaway: z\nai-ml")
+
+        router = MagicMock()
+        router.complete = AsyncMock(side_effect=fake_complete)
+
+        articles = [
+            (1, "Short", "Body 1", False),
+            (2, "Long", "Body 2", True),
+        ]
+        await batch_summarize(router, articles)
+
+        assert len(captured) == 2
+        assert "<expanded-summary>no</expanded-summary>" in captured[0]
+        assert "<expanded-summary>yes</expanded-summary>" in captured[1]
