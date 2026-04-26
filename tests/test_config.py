@@ -68,6 +68,8 @@ class TestSettings:
         """redis_url omits auth when no password is set."""
         monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
         monkeypatch.setenv("REDIS_PASSWORD", "")
+        monkeypatch.delenv("REDIS_HOST", raising=False)
+        monkeypatch.delenv("REDIS_PORT", raising=False)
 
         settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
@@ -77,6 +79,8 @@ class TestSettings:
         """Settings uses sensible defaults for optional fields."""
         monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
         monkeypatch.delenv("AIOS_ENV", raising=False)
+        monkeypatch.delenv("POSTGRES_HOST", raising=False)
+        monkeypatch.delenv("POSTGRES_PORT", raising=False)
 
         settings = Settings(_env_file=None)  # type: ignore[call-arg]
 
