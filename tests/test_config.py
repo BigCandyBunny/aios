@@ -116,3 +116,36 @@ class TestSettings:
         assert len(origins) == 2
         assert "https://justresults.no" in origins
         assert "https://app.example.com" in origins
+
+
+class TestOutputVerbosity:
+    """Tests for the AIOS_OUTPUT_VERBOSITY setting (T4).
+
+    Author: Leif Naess
+    """
+
+    def test_defaults_to_terse(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """output_verbosity defaults to 'terse' when env var is unset."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.delenv("AIOS_OUTPUT_VERBOSITY", raising=False)
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        assert settings.output_verbosity == "terse"
+
+    def test_accepts_standard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """output_verbosity accepts the literal 'standard'."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.setenv("AIOS_OUTPUT_VERBOSITY", "standard")
+
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+        assert settings.output_verbosity == "standard"
+
+    def test_rejects_invalid_value(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """output_verbosity rejects values outside {terse, standard}."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.setenv("AIOS_OUTPUT_VERBOSITY", "verbose-extra")
+
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)  # type: ignore[call-arg]

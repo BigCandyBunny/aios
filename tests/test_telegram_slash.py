@@ -1,0 +1,264 @@
+"""Tests for Telegram /more and /full slash command dispatch.
+
+Author: Leif Naess
+"""
+
+import json
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from aios.api.app import create_app
+from aios.api.dependencies import set_session_factory
+from aios.api.routes.slash_commands import dispatch_slash_command
+from aios.config import Settings
+from aios.models.article import (
+    Article,
+    ArticleSource,
+    DownloadStatus,
+    SummarizeStatus,
+)
+
+WEBHOOK_SECRET = "test-telegram-secret"
+
+
+@pytest.fixture
+def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Settings with webhook secret + allowlist for the integration tests."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "testpw")
+    monkeypatch.setenv("WEBHOOK_SECRET", WEBHOOK_SECRET)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "100,200")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-bot-token")
+    return Settings()  # type: ignore[call-arg]
+
+
+@pytest.fixture
+async def seeded_session_factory(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> async_sessionmaker[AsyncSession]:
+    """Pre-load article id=42 with a known summary for slash-command lookup."""
+    async with session_factory() as sess:
+        sess.add(
+            Article(
+                id=42,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/example-42",
+                url_hash="hash42",
+                title="Example article 42",
+                slug="example-42",
+                raw_markdown=("Long body content. " * 500),  # >4096 chars
+                word_count=1000,
+                header="Example header for article 42",
+                abstract_line1="Type: technical tutorial",
+                abstract_line2="Solves: a worked example for slash-command tests",
+                abstract_line3="Takeaway: dispatch reads the existing 4-line abstract",
+                primary_tag="ai-ml",
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        await sess.commit()
+    return session_factory
+
+
+@pytest.fixture
+async def client(
+    settings: Settings,
+    seeded_session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncClient:
+    """Test client whose webhook uses the seeded session factory."""
+    app = create_app(settings)
+    app.router.lifespan_context = None  # type: ignore[assignment]
+    app.state.context_hub = None
+    app.state.context_loader = None
+    app.state.model_router = None
+
+    set_session_factory(seeded_session_factory)
+    transport = ASGITransport(app=app)  # type: ignore[arg-type]
+    return AsyncClient(transport=transport, base_url="http://test")
+
+
+class TestDispatchSlashCommand:
+    """T7-T10 unit tests against the dispatcher in isolation.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_more_returns_terse_summary_with_full_hint(self, session: AsyncSession) -> None:
+        """T7: /more {id} returns the existing 4-line abstract under 500 chars + /full hint."""
+        session.add(
+            Article(
+                id=7,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/seven",
+                url_hash="hash7",
+                title="Seven",
+                slug="seven",
+                raw_markdown="x" * 100,
+                word_count=10,
+                header="Seven header",
+                abstract_line1="Type: x",
+                abstract_line2="Solves: y",
+                abstract_line3="Takeaway: z",
+                primary_tag="ai-ml",
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        await session.commit()
+
+        reply = await dispatch_slash_command("/more 7", session)
+
+        assert reply is not None
+        assert "Seven header" in reply
+        assert "Type: x" in reply
+        assert "/full 7" in reply
+        assert len(reply) <= 600  # 500 budget + small hint suffix
+
+    @pytest.mark.anyio
+    async def test_full_returns_raw_markdown_or_split(self, session: AsyncSession) -> None:
+        """T8: /full {id} returns raw_markdown; result is a list when it exceeds 4096 chars."""
+        long_body = "Long body content. " * 500  # ~9500 chars
+        session.add(
+            Article(
+                id=8,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/eight",
+                url_hash="hash8",
+                title="Eight",
+                slug="eight",
+                raw_markdown=long_body,
+                word_count=1500,
+                header="Eight header",
+                abstract_line1="Type: a",
+                abstract_line2="Solves: b",
+                abstract_line3="Takeaway: c",
+                primary_tag="ai-ml",
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        await session.commit()
+
+        reply = await dispatch_slash_command("/full 8", session)
+
+        assert reply is not None
+        # Splitter returns either a single string (≤4096) or a list of chunks (each ≤4096)
+        if isinstance(reply, list):
+            assert len(reply) >= 2
+            for chunk in reply:
+                assert len(chunk) <= 4096
+        else:
+            assert len(reply) <= 4096
+
+    @pytest.mark.anyio
+    async def test_more_unknown_id_returns_not_found(self, session: AsyncSession) -> None:
+        """T9: /more 99999 (no such article) returns a one-line not-found message."""
+        reply = await dispatch_slash_command("/more 99999", session)
+
+        assert reply is not None
+        assert isinstance(reply, str)
+        assert "99999" in reply
+        assert "not found" in reply.lower()
+        # Single line — no narration
+        assert reply.count("\n") <= 1
+
+    @pytest.mark.anyio
+    async def test_usage_hint_when_no_id(self, session: AsyncSession) -> None:
+        """T10: /more and /full with no id return one-line usage hints."""
+        reply_more = await dispatch_slash_command("/more", session)
+        reply_full = await dispatch_slash_command("/full", session)
+
+        assert reply_more is not None
+        assert "/more" in reply_more
+        assert reply_more.count("\n") <= 1
+
+        assert reply_full is not None
+        assert "/full" in reply_full
+        assert reply_full.count("\n") <= 1
+
+    @pytest.mark.anyio
+    async def test_plain_text_returns_none(self, session: AsyncSession) -> None:
+        """T11 (unit half): non-slash text yields None — caller falls through to agent."""
+        reply = await dispatch_slash_command("hello bot", session)
+        assert reply is None
+
+
+class TestWebhookSlashIntegration:
+    """T7 + T11 integration tests through the FastAPI webhook.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    @patch("aios.api.routes.telegram.handle_message", new_callable=AsyncMock)
+    @patch("aios.services.telegram.TelegramService.send_message", new_callable=AsyncMock)
+    async def test_slash_more_does_not_call_chat_agent(
+        self,
+        mock_send: AsyncMock,
+        mock_handle: AsyncMock,
+        client: AsyncClient,
+    ) -> None:
+        """T7: /more 42 is intercepted before handle_message is called."""
+        mock_send.return_value = {"ok": True}
+
+        body = {
+            "message": {
+                "from": {"id": 100},
+                "chat": {"id": 100},
+                "text": "/more 42",
+            }
+        }
+
+        response = await client.post(
+            "/telegram/webhook",
+            content=json.dumps(body),
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+
+        assert response.status_code == 200
+        mock_handle.assert_not_called()
+        mock_send.assert_called()
+        sent_text = mock_send.call_args.kwargs.get("text") or mock_send.call_args.args[1]
+        assert "Example header for article 42" in sent_text
+        assert "/full 42" in sent_text
+
+    @pytest.mark.anyio
+    @patch("aios.api.routes.telegram.handle_message", new_callable=AsyncMock)
+    @patch("aios.services.telegram.TelegramService.send_message", new_callable=AsyncMock)
+    async def test_plain_text_falls_through_to_agent(
+        self,
+        mock_send: AsyncMock,
+        mock_handle: AsyncMock,
+        client: AsyncClient,
+    ) -> None:
+        """T11: 'hello' is not a slash command — agent is called as before."""
+        mock_handle.return_value = "Hi there!"
+        mock_send.return_value = {"ok": True}
+
+        body = {
+            "message": {
+                "from": {"id": 100},
+                "chat": {"id": 100},
+                "text": "hello",
+            }
+        }
+
+        response = await client.post(
+            "/telegram/webhook",
+            content=json.dumps(body),
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+
+        assert response.status_code == 200
+        mock_handle.assert_called_once()

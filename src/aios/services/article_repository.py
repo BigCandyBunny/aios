@@ -52,6 +52,26 @@ async def get_by_url_hash(session: AsyncSession, url_hash: str) -> Article | Non
     return result.scalar_one_or_none()
 
 
+async def get_by_id(session: AsyncSession, article_id: int) -> Article | None:
+    """Look up an article by primary key, eagerly loading raw_markdown.
+
+    The model defers ``raw_markdown`` from default queries; the slash-command
+    dispatcher needs it for ``/full <id>`` so we explicitly undefer it here.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        article_id: Primary key of the article.
+
+    Returns:
+        The Article if found, None otherwise.
+    """
+    stmt = select(Article).where(Article.id == article_id).options(undefer(Article.raw_markdown))
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
 async def upsert_from_bookmark(
     session: AsyncSession,
     *,

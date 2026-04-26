@@ -10,6 +10,8 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
 from aios.api.dependencies import get_db_session_factory
+from aios.api.routes.slash_commands import dispatch_slash_command
+from aios.config import Settings
 from aios.metrics import TELEGRAM_MESSAGES
 from aios.services.pdf import PdfService
 from aios.services.telegram import TelegramService
@@ -18,8 +20,13 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/telegram", tags=["telegram"])
 
-# Module-level agent instance — created once, reused across requests
-_chat_agent = create_chat_agent()
+# Module-level agent instance — created once, reused across requests.
+# Verbosity comes from settings; falls back to "standard" if unloadable.
+try:
+    _chat_agent = create_chat_agent(verbosity=Settings().output_verbosity)  # type: ignore[call-arg]
+except Exception:
+    logger.exception("Settings load failed at module import — using standard verbosity")
+    _chat_agent = create_chat_agent()
 
 
 @router.post("/webhook")
@@ -70,6 +77,21 @@ async def telegram_webhook(
         logger.error("Database session factory not available")
         raise HTTPException(status_code=503, detail="Database not available")
 
+    telegram = TelegramService(
+        bot_token=settings.telegram_bot_token,
+        allowed_user_ids=allowed_ids,
+    )
+
+    if text.lstrip().startswith("/"):
+        async with session_factory() as session:
+            slash_reply = await dispatch_slash_command(text, session)
+        if slash_reply is not None:
+            chunks = slash_reply if isinstance(slash_reply, list) else [slash_reply]
+            for chunk in chunks:
+                await telegram.send_message(chat_id=chat_id, text=chunk)
+            TELEGRAM_MESSAGES.labels(status="slash").inc()
+            return {"status": "ok", "action": "slash", "chat_id": chat_id}
+
     deps = ChatDeps(
         chat_id=chat_id,
         session_factory=session_factory,
@@ -82,11 +104,6 @@ async def telegram_webhook(
 
     try:
         response_text = await handle_message(_chat_agent, deps, text)
-
-        telegram = TelegramService(
-            bot_token=settings.telegram_bot_token,
-            allowed_user_ids=allowed_ids,
-        )
         await telegram.send_message(chat_id=chat_id, text=response_text)
 
         TELEGRAM_MESSAGES.labels(status="responded").inc()

@@ -3,6 +3,9 @@
 Author: Leif Naess
 """
 
+from typing import Literal
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +35,14 @@ class Settings(BaseSettings):
 
     # Anthropic
     anthropic_api_key: str = ""
+
+    # Output verbosity (single-user knob today; per-user later)
+    # terse    = compact Telegram output, slash-commands for full text
+    # standard = pre-existing prompts and agent behavior
+    output_verbosity: Literal["terse", "standard"] = Field(
+        default="terse",
+        validation_alias="AIOS_OUTPUT_VERBOSITY",
+    )
 
     # Telegram
     telegram_bot_token: str = ""
