@@ -21,6 +21,7 @@ from aios.services.article_repository import (
     get_pending_sync,
     get_status_counts,
     mark_synced,
+    search_articles,
     update_download_result,
     update_summarization_result,
     upsert_from_bookmark,
@@ -485,3 +486,135 @@ class TestGetStatusCounts:
         assert counts["download_completed"] == 1
         assert counts["download_failed"] == 1
         assert counts["synced"] == 1
+
+
+class TestSearchArticles:
+    """Tests for search_articles repository helper (Phase 3 agent retrieval).
+
+    Author: Leif Naess
+    """
+
+    @pytest.fixture
+    async def seeded(self, session: AsyncSession) -> AsyncSession:
+        """Seed three completed articles + one still pending."""
+        session.add_all(
+            [
+                Article(
+                    id=200,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/pgvector-completed",
+                    url_hash="200" + "0" * 61,
+                    title="pgvector tutorial",
+                    slug="pgvector-tutorial",
+                    header="pgvector at scale",
+                    abstract_line1="Type: tutorial",
+                    abstract_line2="Solves: vector DB selection",
+                    abstract_line3="Takeaway: Postgres is enough",
+                    primary_tag="ai-ml",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+                Article(
+                    id=201,
+                    source=ArticleSource.NOTION,
+                    source_url="https://notion.so/p/devops-completed",
+                    url_hash="201" + "0" * 61,
+                    title="Kubernetes scaling",
+                    slug="k8s-scaling",
+                    header="Horizontal pod autoscaling",
+                    abstract_line1="Type: guide",
+                    abstract_line2="Solves: traffic spikes",
+                    abstract_line3="Takeaway: HPA + pgvector mention",
+                    primary_tag="devops",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+                Article(
+                    id=202,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/ai-other",
+                    url_hash="202" + "0" * 61,
+                    title="Embeddings basics",
+                    slug="embeddings-basics",
+                    header="Embeddings 101",
+                    abstract_line1="Type: primer",
+                    abstract_line2="Solves: ML newcomer confusion",
+                    abstract_line3="Takeaway: cosine similarity is enough",
+                    primary_tag="ai-ml",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+                Article(
+                    id=203,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/pgvector-pending",
+                    url_hash="203" + "0" * 61,
+                    title="pgvector deep dive — pending",
+                    slug="pgvector-deep",
+                    header=None,
+                    primary_tag=None,
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.PENDING,
+                ),
+            ]
+        )
+        await session.commit()
+        return session
+
+    @pytest.mark.anyio
+    async def test_finds_query_match_in_header(self, seeded: AsyncSession) -> None:
+        """Keyword match against header surfaces the article."""
+        results = await search_articles(seeded, query="pgvector")
+        ids = {a.id for a in results}
+        assert 200 in ids  # header contains "pgvector"
+
+    @pytest.mark.anyio
+    async def test_finds_query_match_in_abstract(self, seeded: AsyncSession) -> None:
+        """Keyword match against abstract_line3 surfaces the article."""
+        results = await search_articles(seeded, query="pgvector")
+        ids = {a.id for a in results}
+        # Article 201's abstract_line3 mentions pgvector even though header doesn't
+        assert 201 in ids
+
+    @pytest.mark.anyio
+    async def test_excludes_pending_summaries(self, seeded: AsyncSession) -> None:
+        """Articles with summarize_status != COMPLETED are excluded."""
+        results = await search_articles(seeded, query="pgvector")
+        ids = {a.id for a in results}
+        # Article 203 is summarize_status=PENDING — must not appear
+        assert 203 not in ids
+
+    @pytest.mark.anyio
+    async def test_filters_by_tag(self, seeded: AsyncSession) -> None:
+        """Tag filter restricts results to that primary_tag only."""
+        results = await search_articles(seeded, tag="devops")
+        ids = {a.id for a in results}
+        assert ids == {201}
+
+    @pytest.mark.anyio
+    async def test_filters_by_source(self, seeded: AsyncSession) -> None:
+        """Source filter restricts results by ArticleSource."""
+        results = await search_articles(seeded, query="pgvector", source="notion")
+        ids = {a.id for a in results}
+        assert ids == {201}
+
+    @pytest.mark.anyio
+    async def test_respects_limit(self, seeded: AsyncSession) -> None:
+        """Limit caps the result set size."""
+        results = await search_articles(seeded, tag="ai-ml", limit=1)
+        assert len(results) == 1
+
+    @pytest.mark.anyio
+    async def test_default_limit_is_10(self, seeded: AsyncSession) -> None:
+        """Without an explicit limit, the helper returns at most 10 results."""
+        # Seed adds <10 articles, so default-limit case isn't directly observable
+        # by length alone. Verify that default applies and doesn't error on
+        # a small-corpus query.
+        results = await search_articles(seeded, query="pgvector")
+        assert len(results) <= 10
+
+    @pytest.mark.anyio
+    async def test_empty_query_and_tag_returns_empty(self, seeded: AsyncSession) -> None:
+        """When neither query nor tag is provided, returns empty (no full-table dump)."""
+        results = await search_articles(seeded)
+        assert results == []

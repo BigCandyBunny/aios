@@ -4,6 +4,7 @@ Author: Leif Naess
 """
 
 from aios.agents.chat_agent import (
+    ARTICLE_TOOL_INSTRUCTION,
     TERSE_OUTPUT_INSTRUCTION,
     TOOL_SAFETY_INSTRUCTION,
     build_system_prompt,
@@ -68,3 +69,32 @@ class TestBuildSystemPrompt:
         prompt = build_system_prompt(identity_dir="identity", verbosity="standard")
         assert TERSE_OUTPUT_INSTRUCTION.strip() not in prompt
         assert TOOL_SAFETY_INSTRUCTION.strip() in prompt
+
+
+class TestArticleToolInstruction:
+    """Phase 3: prompt nudges agent toward the typed article-retrieval tools.
+
+    Author: Leif Naess
+    """
+
+    def test_instruction_names_both_tools(self) -> None:
+        """ARTICLE_TOOL_INSTRUCTION names search_articles and get_article_summary."""
+        assert "search_articles" in ARTICLE_TOOL_INSTRUCTION
+        assert "get_article_summary" in ARTICLE_TOOL_INSTRUCTION
+
+    def test_instruction_describes_when_to_use(self) -> None:
+        """The instruction tells the agent when these tools are appropriate."""
+        lower = ARTICLE_TOOL_INSTRUCTION.lower()
+        # Filter-shaped intents — at least one of these phrases should appear so
+        # the agent recognises the matching user-question shape.
+        assert "find" in lower or "search" in lower or "look up" in lower
+
+    def test_terse_prompt_includes_article_tool_instruction(self) -> None:
+        """build_system_prompt(verbosity='terse') includes the article-tool nudge."""
+        prompt = build_system_prompt(identity_dir="identity", verbosity="terse")
+        assert ARTICLE_TOOL_INSTRUCTION.strip() in prompt
+
+    def test_standard_prompt_includes_article_tool_instruction(self) -> None:
+        """The article-tool nudge is verbosity-independent — included in both modes."""
+        prompt = build_system_prompt(identity_dir="identity", verbosity="standard")
+        assert ARTICLE_TOOL_INSTRUCTION.strip() in prompt

@@ -341,6 +341,62 @@ async def mark_synced(
     await session.execute(stmt)
 
 
+async def search_articles(
+    session: AsyncSession,
+    *,
+    query: str = "",
+    tag: str = "",
+    source: str = "",
+    limit: int = 10,
+) -> list[Article]:
+    """Search completed-summarization articles by keyword, tag, and/or source.
+
+    Mirrors the semantics of the ``GET /api/articles/search`` endpoint so the
+    agent's tool surface and the REST surface return the same shortlists.
+    Pending or failed summaries are excluded — the agent should never see
+    half-summarised rows.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        query: Optional keyword matched (ILIKE) against title, header, and
+            the three abstract lines.
+        tag: Optional ``primary_tag`` filter (exact match).
+        source: Optional ``ArticleSource`` value filter (exact match).
+        limit: Maximum results, capped at 100. Default 10 keeps the agent's
+            input context cheap; the agent must widen explicitly.
+
+    Returns:
+        List of matching ``Article`` rows ordered by most recent first.
+        Empty list when neither ``query`` nor ``tag`` is provided — the
+        helper refuses to dump the full table.
+    """
+    if not query and not tag:
+        return []
+
+    capped_limit = min(max(limit, 1), 100)
+    stmt = select(Article).where(Article.summarize_status == SummarizeStatus.COMPLETED)
+
+    if query:
+        pattern = f"%{query}%"
+        stmt = stmt.where(
+            Article.title.ilike(pattern)
+            | Article.header.ilike(pattern)
+            | Article.abstract_line1.ilike(pattern)
+            | Article.abstract_line2.ilike(pattern)
+            | Article.abstract_line3.ilike(pattern)
+        )
+    if tag:
+        stmt = stmt.where(Article.primary_tag == tag)
+    if source:
+        stmt = stmt.where(Article.source == source)
+
+    stmt = stmt.order_by(Article.created_at.desc()).limit(capped_limit)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def get_status_counts(session: AsyncSession) -> dict[str, int]:
     """Get article counts by pipeline status.
 

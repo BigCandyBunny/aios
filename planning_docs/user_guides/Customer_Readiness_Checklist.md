@@ -266,6 +266,8 @@ Enables conversational AI via Telegram. A lightweight chat agent (Sonnet) handle
 | `delegate_complex_task` | Delegate to the Opus task agent |
 | `read_context` | Read from the context hub (L0/L1/L2) |
 | `write_context` | Write to the context hub |
+| `search_articles` | Find ingested articles by keyword/tag — markdown shortlist of IDs |
+| `get_article_summary` | Structured card for one article (no body); includes the expanded fence when present |
 | `ingest_pdf` | Download and index a PDF |
 | `search_pdfs` | Search across indexed PDFs |
 | `ask_pdf` | Q&A on a specific PDF |
@@ -842,6 +844,20 @@ Three coupled features that cut Claude API spend on the iPhone Telegram surface:
 - `summary_expanded_model` records the producing model (e.g.
   `ollama:qwen3:8b`) so a future selective regeneration can target
   rows by generator: `WHERE summary_expanded_model = 'ollama:qwen3:8b'`.
+
+### Phase 3 agent retrieval (Phase 19, continued)
+Two typed agent tools wrap the new endpoint so the chat agent can
+discover and read articles without burning tokens on full bodies:
+
+- `search_articles(query, tag, limit)` — markdown shortlist of
+  matching IDs and headers, scoped to completed summaries.
+- `get_article_summary(article_id)` — structured card with the
+  abstract, the expanded fence when present, and source URL.
+
+The chat agent's system prompt nudges the model toward this pattern
+("search → pick IDs → fetch summaries"). The task agent intentionally
+does **not** carry these tools yet — its workload is research delegation,
+not lookup.
 
 ---
 

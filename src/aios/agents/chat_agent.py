@@ -21,6 +21,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aios.agents.identity import load_identity
+from aios.agents.tools.article_lookup import (
+    get_article_summary as article_summary_tool,
+)
+from aios.agents.tools.article_lookup import (
+    search_articles as search_articles_tool,
+)
 from aios.agents.tools.context_read import context_read
 from aios.agents.tools.context_write import context_write
 from aios.agents.tools.delegate_task import delegate_task
@@ -65,6 +71,15 @@ TERSE_OUTPUT_INSTRUCTION = (
     "full article body unless explicitly asked."
 )
 
+ARTICLE_TOOL_INSTRUCTION = (
+    '\n\nFor article lookups ("is there an article about X", "find my articles '
+    'on Y", "tell me more about article Z"), use the typed tools `search_articles` '
+    "and `get_article_summary`. `search_articles` returns a small markdown shortlist "
+    "of IDs and headers; follow up with `get_article_summary(article_id)` to read the "
+    "full structured card for the few that look relevant. Do not load article bodies "
+    "unless the user explicitly asks."
+)
+
 
 def build_system_prompt(identity_dir: str = "identity", verbosity: str = "standard") -> str:
     """Compose the chat agent's system prompt for a given verbosity.
@@ -79,7 +94,7 @@ def build_system_prompt(identity_dir: str = "identity", verbosity: str = "standa
     Returns:
         Full system prompt string passed to the Pydantic AI Agent.
     """
-    base = load_identity(identity_dir) + TOOL_SAFETY_INSTRUCTION
+    base = load_identity(identity_dir) + TOOL_SAFETY_INSTRUCTION + ARTICLE_TOOL_INSTRUCTION
     if verbosity == "terse":
         return base + TERSE_OUTPUT_INSTRUCTION
     return base
@@ -159,6 +174,43 @@ def create_chat_agent(
             depth=depth,
             conversation_id=str(ctx.deps.chat_id),
         )
+
+    @agent.tool
+    async def search_articles(
+        ctx: RunContext[ChatDeps],
+        query: str = "",
+        tag: str = "",
+        limit: int = 10,
+    ) -> str:
+        """Find ingested articles by keyword and/or tag — returns a small markdown shortlist.
+
+        Use this for "is there an article about X" or "find my articles on Y".
+        ``query`` matches title / header / abstract; ``tag`` is one of
+        ``ai-ml``, ``engineering``, ``business-strategy``, ``devops``,
+        ``security``, ``data-science``, ``product``, ``career``, ``open-source``,
+        ``other``. Default limit is 10 — widen explicitly when you genuinely
+        need more candidates.
+
+        Author: Leif Naess
+        """
+        async with ctx.deps.session_factory() as session:
+            return await search_articles_tool(session, query=query, tag=tag, limit=limit)
+
+    @agent.tool
+    async def get_article_summary(ctx: RunContext[ChatDeps], article_id: int) -> str:
+        """Fetch the structured summary card for one article — no full body.
+
+        Returns the header, abstract lines, optional ~80-token expanded
+        summary, and source URL for the given article ID. Use this after
+        ``search_articles`` to read the few results that look relevant.
+        Do not use this to dump the article body — call ``/full <id>``
+        from Telegram or read raw_markdown via SQL only when the user
+        explicitly asks for the full text.
+
+        Author: Leif Naess
+        """
+        async with ctx.deps.session_factory() as session:
+            return await article_summary_tool(session, article_id)
 
     @agent.tool
     async def write_context(ctx: RunContext[ChatDeps], path: str, content: str) -> str:
