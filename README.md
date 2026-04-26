@@ -5,7 +5,7 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 ## Architecture
 
 - **Layer 1 — Scheduled Workflows:** Caddy reverse proxy, FastAPI webhook handler, Celery workers, workflow engine (Event → Nodes → Result). Celery Beat for scheduled tasks, Redis for message brokering, PostgreSQL for persistence.
-- **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation, typed article search and summary retrieval.
+- **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Both agents share tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation, typed article search and summary retrieval (the chain INDEX.md `[#N]` markers → `get_article_summary` keeps lookup token-cheap).
 - **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 8,600+ articles from Medium and Notion categorized across 22 knowledge areas.
 - **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
 - **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Reading-list scraper with binary delta-state for incremental ingestion. Hybrid summary tiering — articles over 2000 words get an additional ~80-token expanded abstract in PostgreSQL. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
@@ -189,7 +189,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (484 tests)
+make test                    # run tests (489 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -202,5 +202,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors on touched files)
-uv run pytest                # 484 tests
+uv run pytest                # 489 tests
 ```

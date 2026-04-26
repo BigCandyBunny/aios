@@ -105,6 +105,27 @@ class TestGenerateCategoryIndex:
         zebra_pos = index.index("Zebra")
         assert alpha_pos < zebra_pos
 
+    def test_includes_id_marker(self) -> None:
+        """Slice 5: each entry carries a [#N] marker for the get_article_summary chain."""
+        articles = [
+            _make_article(id=42, header="First Article"),
+            _make_article(id=4711, header="Second Article"),
+        ]
+        index = generate_category_index("ai-ml", articles)
+        assert "[#42]" in index
+        assert "[#4711]" in index
+
+    def test_id_marker_appears_after_link(self) -> None:
+        """The [#N] marker sits between the link and the type abstract for grep-ability."""
+        articles = [_make_article(id=99, header="Anchor")]
+        index = generate_category_index("ai-ml", articles)
+        # Expected line shape: "- [Anchor](anchor.md) [#99] -- Type: test"
+        line = next(line for line in index.splitlines() if "Anchor" in line)
+        link_end = line.index(".md)")
+        marker_pos = line.index("[#99]")
+        type_pos = line.index("Type:")
+        assert link_end < marker_pos < type_pos
+
 
 class TestGenerateCategoryAbstract:
     """Tests for category .abstract.md generation.

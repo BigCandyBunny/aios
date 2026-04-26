@@ -20,8 +20,14 @@ from aios.agents.budget import (
     UsageRecord,
     budget_to_usage_limits,
 )
-from aios.agents.chat_agent import _format_search_results
+from aios.agents.chat_agent import ARTICLE_TOOL_INSTRUCTION, _format_search_results
 from aios.agents.identity import load_identity
+from aios.agents.tools.article_lookup import (
+    get_article_summary as article_summary_tool,
+)
+from aios.agents.tools.article_lookup import (
+    search_articles as search_articles_tool,
+)
 from aios.agents.tools.context_read import context_read
 from aios.agents.tools.context_write import context_write
 from aios.agents.tools.pdf_query import (
@@ -69,6 +75,32 @@ class TaskDeps:
     session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
+def build_task_system_prompt(identity_dir: str = "identity", budget_usd: float = 5.0) -> str:
+    """Compose the task agent's system prompt.
+
+    Mirrors ``chat_agent.build_system_prompt`` so the prompt assembly is
+    introspectable for tests and reuse.
+
+    Author: Leif Naess
+
+    Args:
+        identity_dir: Directory containing SOUL.md / TASK.md identity files.
+        budget_usd: Per-task budget cap, interpolated into the prompt body.
+
+    Returns:
+        Full system prompt string passed to the Pydantic AI Agent.
+    """
+    identity = load_identity(identity_dir)
+    return (
+        f"{identity}\n\n"
+        "You are the TASK AGENT. You handle complex, multi-step tasks that "
+        "were delegated from the chat agent. Work thoroughly but efficiently. "
+        f"Your budget for this task is ${budget_usd:.2f}."
+        f"{TASK_SAFETY_INSTRUCTION}"
+        f"{ARTICLE_TOOL_INSTRUCTION}"
+    )
+
+
 def create_task_agent(
     identity_dir: str = "identity",
     budget_usd: float = 5.0,
@@ -77,14 +109,7 @@ def create_task_agent(
 
     Author: Leif Naess
     """
-    system_prompt = load_identity(identity_dir)
-    task_system = (
-        f"{system_prompt}\n\n"
-        "You are the TASK AGENT. You handle complex, multi-step tasks that "
-        "were delegated from the chat agent. Work thoroughly but efficiently. "
-        f"Your budget for this task is ${budget_usd:.2f}."
-        f"{TASK_SAFETY_INSTRUCTION}"
-    )
+    task_system = build_task_system_prompt(identity_dir=identity_dir, budget_usd=budget_usd)
 
     agent: Agent[TaskDeps, str] = Agent(
         TASK_AGENT_MODEL,
@@ -141,6 +166,45 @@ def create_task_agent(
             agent_name="aios-task",
             user_id=ctx.deps.chat_id,
         )
+
+    @agent.tool
+    async def search_articles(
+        ctx: RunContext[TaskDeps],
+        query: str = "",
+        tag: str = "",
+        limit: int = 10,
+    ) -> str:
+        """Find ingested articles by keyword and/or tag — returns a small markdown shortlist.
+
+        Use this for "is there an article about X" or "find my articles on Y".
+        ``query`` matches title / header / abstract; ``tag`` is one of
+        ``ai-ml``, ``engineering``, ``business-strategy``, ``devops``,
+        ``security``, ``data-science``, ``product``, ``career``, ``open-source``,
+        ``other``. Default limit is 10 — widen explicitly when you genuinely
+        need more candidates.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.session_factory is None:
+            return "Article lookup is not configured."
+        async with ctx.deps.session_factory() as session:
+            return await search_articles_tool(session, query=query, tag=tag, limit=limit)
+
+    @agent.tool
+    async def get_article_summary(ctx: RunContext[TaskDeps], article_id: int) -> str:
+        """Fetch the structured summary card for one article — no full body.
+
+        Returns the header, abstract lines, optional ~80-token expanded
+        summary, and source URL for the given article ID. Use after
+        ``search_articles`` to read the few results that look relevant.
+        Do not load article bodies unless the user explicitly asks.
+
+        Author: Leif Naess
+        """
+        if ctx.deps.session_factory is None:
+            return "Article lookup is not configured."
+        async with ctx.deps.session_factory() as session:
+            return await article_summary_tool(session, article_id)
 
     @agent.tool
     async def ingest_pdf(ctx: RunContext[TaskDeps], url: str) -> str:

@@ -846,18 +846,40 @@ Three coupled features that cut Claude API spend on the iPhone Telegram surface:
   rows by generator: `WHERE summary_expanded_model = 'ollama:qwen3:8b'`.
 
 ### Phase 3 agent retrieval (Phase 19, continued)
-Two typed agent tools wrap the new endpoint so the chat agent can
-discover and read articles without burning tokens on full bodies:
+Two typed agent tools wrap the new endpoint so both the chat agent
+**and** the task agent (Opus, $5 cap) can discover and read articles
+without burning tokens on full bodies:
 
 - `search_articles(query, tag, limit)` — markdown shortlist of
   matching IDs and headers, scoped to completed summaries.
 - `get_article_summary(article_id)` — structured card with the
   abstract, the expanded fence when present, and source URL.
 
-The chat agent's system prompt nudges the model toward this pattern
-("search → pick IDs → fetch summaries"). The task agent intentionally
-does **not** carry these tools yet — its workload is research delegation,
-not lookup.
+Both agents' system prompts nudge the model toward the pattern
+("search → pick IDs → fetch summaries"). Task agent gets the same
+tool descriptions so research delegations also avoid raw_markdown
+spend.
+
+INDEX.md entries in the context hub now embed `[#N]` markers so a
+`read_context` scan can chain to `get_article_summary(N)`. Run once
+after the migration:
+
+```bash
+uv run python scripts/regenerate_indexes.py            # dry run
+uv run python scripts/regenerate_indexes.py --push     # commit + push
+```
+
+This rewrites every area's `INDEX.md` and `INDEX-*.md` sub-indexes in
+the context hub repo, leaving per-article summary cards untouched.
+
+### Phase 6 — pgvector / semantic article retrieval (deferred indefinitely)
+Considered and dropped. Leif's *seed-then-web* RAG pattern (query
+AIOS for seeds, then ask an LLM to reason over them with web grounding)
+makes embedding-based recall duplicative — the downstream LLM does the
+semantic mapping for free at the next hop, web grounding launders
+staleness, and self-curated corpora have a muted vocabulary-mismatch
+problem. Revisit only if a specific need surfaces (find-similar,
+clustering, or vocabulary-loss queries) that keyword cannot serve.
 
 ---
 

@@ -118,12 +118,16 @@ def _article_sort_key(article: Article) -> str:
 def _format_index_entry(article: Article) -> str:
     """Format a single INDEX.md entry line.
 
+    The ``[#N]`` marker between the link and the abstract carries the
+    article's database ID so the chat / task agent can chain a
+    ``read_context`` scan into a typed ``get_article_summary(id)`` call.
+
     Author: Leif Naess
     """
     header = article.header or article.title
     slug = slugify(header) or f"article-{article.id}"
     type_line = article.abstract_line1 or ""
-    return f"- [{header}]({slug}.md) -- {type_line}"
+    return f"- [{header}]({slug}.md) [#{article.id}] -- {type_line}"
 
 
 def generate_category_index(tag: str, articles: list[Article]) -> str:
