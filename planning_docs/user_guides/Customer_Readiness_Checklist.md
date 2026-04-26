@@ -567,10 +567,12 @@ Ingests articles from Medium bookmark exports and Notion database exports into P
   Note: `cf_clearance` expires periodically (~24 hours). Re-export when needed.
 
 - [ ] **Place Medium bookmark exports**
-  Export your Medium reading list as HTML. Place files in:
+  Export your Medium reading list as HTML (Settings → Security → "Download your information").
+  Place the numbered `bookmarks-NNNN.html` files in:
   ```
-  data/context-hub/all_medium_reading_list_articles_html/bookmarks-0001.html
+  data/bookmarks/bookmarks-0001.html
   ```
+  (Override with `MEDIUM_BOOKMARKS_DIR` if you prefer a different location.)
 
 - [ ] **Run the full pipeline**
   ```bash
@@ -581,6 +583,15 @@ Ingests articles from Medium bookmark exports and Notion database exports into P
   uv run python scripts/ingest_medium.py push           # Push to GitHub
   uv run python scripts/ingest_medium.py status         # Check pipeline status
   ```
+
+- [ ] **Reading list delta detection (optional)**
+  ```bash
+  uv run python scripts/ingest_medium.py bootstrap-state --register
+  ```
+  Diffs your latest export against the previous run's URL set
+  (`data/medium_reading_list.bin`) and registers only new URLs. The
+  Celery Beat task `articles-scrape-reading-list` runs the same logic
+  every 24 hours when `MEDIUM_SID` is set.
 
 - [ ] **Backfill Notion export** (optional)
   Export your Notion database, place in `data/Notion_Export_*/Inbox/`:
@@ -692,6 +703,7 @@ Adds four capabilities: (1) live Notion database sync into the article pipeline,
 | `articles-summarize` | Every 30 min | Summarize downloaded articles via Ollama |
 | `articles-sync-hub` | Every 1 hour | Publish summary cards to context hub |
 | `articles-download` | Every 1 hour | Download pending articles |
+| `articles-scrape-reading-list` | Every 24 hours | Scrape Medium reading-list page, register new URLs |
 | `notion-sync` | Every 6 hours | Sync Notion database changes |
 | `google-drive-sync` | Every 6 hours | Sync PDFs from Google Drive folders |
 | `daily-briefing` | 07:00 UTC daily | Generate and send daily briefing |
@@ -771,6 +783,65 @@ Syncs PDF files from Google Drive folders into the article pipeline. Downloads P
 | `insufficient scopes` | Token doesn't have Drive scope | Delete `token.json`, re-authorize |
 | `GOOGLE_DRIVE_FOLDER_ID(S) not set` | Missing env var | Set in `.env` |
 | Empty text warning | Scanned PDF (images only) | Normal — article created with empty content |
+
+---
+
+## Phase 19: Terse Telegram Output, Slash Commands, and Article Summary Tiering
+
+### What it does
+Three coupled features that cut Claude API spend on the iPhone Telegram surface:
+
+1. **Terse output mode** — chat agent and email summarizer emit compact
+   replies under ~500 chars by default, with a strict "From: / Summary: /
+   Action:" shape for emails. Toggle via `AIOS_OUTPUT_VERBOSITY`.
+2. **Slash commands** — `/more <id>` returns an article summary card,
+   `/full <id>` returns the article body. Both bypass the chat agent
+   entirely (zero API cost) and are dispatched directly from the
+   Telegram webhook before agent invocation.
+3. **Hybrid summary tiering** — articles longer than `SUMMARY_EXPANDED_WORD_THRESHOLD`
+   words (default 2000) get an additional ~80-token expanded abstract
+   stored in PostgreSQL only. Hub `INDEX.md` rendering is unchanged.
+   `/more <id>` shows the expanded body when present, silently falls
+   back to the standard 3-line abstract when NULL.
+
+### Checklist
+
+- [ ] **Set output verbosity** in `.env`
+  ```
+  AIOS_OUTPUT_VERBOSITY=terse        # or "standard" for previous behavior
+  SUMMARY_EXPANDED_WORD_THRESHOLD=2000
+  ```
+
+- [ ] **Apply the migration** (adds `summary_expanded` and `summary_expanded_model` to `articles`)
+  ```bash
+  uv run alembic upgrade head
+  ```
+
+- [ ] **Verify slash commands**
+  Send your Telegram bot:
+  ```
+  /more 100        # structured summary card for article id 100
+  /full 100        # full body, split across messages if >4096 chars
+  ```
+
+- [ ] **Verify the new endpoint**
+  ```bash
+  curl -H "Authorization: Bearer $TOKEN" \
+       http://localhost:8000/api/articles/100/summary
+  ```
+  Returns 10-key JSON: `id, source_url, header, abstract_line1..3,
+  primary_tag, summary_expanded, summarize_status, word_count`. The
+  `raw_markdown` body is intentionally omitted.
+
+### Behavioural notes
+- Existing 8,900+ rows have `summary_expanded = NULL` until they are
+  naturally re-summarised (Notion edit) or explicitly backfilled.
+- The expanded fence is generated only above the word-count threshold —
+  short think-pieces skip it to avoid filler and to spare the
+  bb-laptop GPU bottleneck.
+- `summary_expanded_model` records the producing model (e.g.
+  `ollama:qwen3:8b`) so a future selective regeneration can target
+  rows by generator: `WHERE summary_expanded_model = 'ollama:qwen3:8b'`.
 
 ---
 
@@ -958,7 +1029,8 @@ MEDIUM_SID=                         # Session cookie from medium.com
 MEDIUM_UID=                         # User ID cookie
 MEDIUM_CF_CLEARANCE=                # Cloudflare clearance (expires ~24h)
 MEDIUM_CFUVID=                      # Cloudflare visitor ID
-MEDIUM_BOOKMARKS_DIR=data/context-hub/all_medium_reading_list_articles_html
+MEDIUM_BOOKMARKS_DIR=data/bookmarks
+MEDIUM_READING_LIST_STATE=data/medium_reading_list.bin
 
 # Context Hub ETL
 CONTEXT_HUB_ETL_CLONE_PATH=data/etl-context-hub
@@ -970,12 +1042,17 @@ ADMIN_PASSWORD=                     # For web UI login
 WEBHOOK_SECRET=                     # For Telegram webhook validation
 
 # Celery Beat schedule intervals (seconds, all optional — defaults shown)
-GMAIL_CHECK_INTERVAL_SECONDS=900    # 15 minutes
-SCHEDULE_ARTICLES_SUMMARIZE=1800    # 30 minutes
-SCHEDULE_ARTICLES_SYNC_HUB=3600    # 1 hour
-SCHEDULE_ARTICLES_DOWNLOAD=3600    # 1 hour
-SCHEDULE_NOTION_SYNC=21600         # 6 hours
-SCHEDULE_GOOGLE_DRIVE_SYNC=21600   # 6 hours
+GMAIL_CHECK_INTERVAL_SECONDS=900       # 15 minutes
+SCHEDULE_ARTICLES_SUMMARIZE=1800       # 30 minutes
+SCHEDULE_ARTICLES_SYNC_HUB=3600        # 1 hour
+SCHEDULE_ARTICLES_DOWNLOAD=3600        # 1 hour
+SCHEDULE_ARTICLES_READING_LIST=86400   # 24 hours
+SCHEDULE_NOTION_SYNC=21600             # 6 hours
+SCHEDULE_GOOGLE_DRIVE_SYNC=21600       # 6 hours
+
+# Telegram output verbosity and summary tiering
+AIOS_OUTPUT_VERBOSITY=terse            # "terse" (compact iPhone replies) or "standard"
+SUMMARY_EXPANDED_WORD_THRESHOLD=2000   # min word count to emit ~80-token expanded summary
 
 # Daily briefing timing (UTC, optional — defaults shown)
 DAILY_BRIEFING_HOUR=7

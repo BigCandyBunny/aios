@@ -8,8 +8,9 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 - **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation.
 - **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 8,600+ articles from Medium and Notion categorized across 22 knowledge areas.
 - **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
-- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
+- **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Reading-list scraper with binary delta-state for incremental ingestion. Hybrid summary tiering — articles over 2000 words get an additional ~80-token expanded abstract in PostgreSQL. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
 - **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
+- **Layer 7 — Telegram Surface:** Terse output mode (default) keeps chat agent and email summary replies under ~500 chars on iPhone. Slash commands `/more <id>` (summary card) and `/full <id>` (article body) are dispatched directly from the webhook before the agent — zero token cost. `/more` shows the expanded summary when present, silently falls back to the standard 3-line abstract.
 
 ## Quick Start
 
@@ -84,7 +85,8 @@ src/aios/
       chat.py            # WebSocket /ws/chat, GET /api/chat/history
       context.py         # GET /api/context/list, /read, /config
       documents.py       # PDF management REST API
-      articles.py        # Article pipeline REST API (list, search, ingest, status)
+      articles.py        # Article pipeline REST API (list, search, ingest, status, /{id}/summary)
+      slash_commands.py  # Telegram /more <id> and /full <id> dispatcher
       briefings.py       # Daily briefing REST API (list, detail)
       webhooks.py        # HMAC-validated webhook ingestion (generic + n8n)
       telegram.py        # Telegram webhook → chat agent
@@ -186,7 +188,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (396 tests)
+make test                    # run tests (465 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -198,6 +200,6 @@ make migrate                 # apply database migrations
 ```bash
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
-uv run pyright               # type check (0 errors)
-uv run pytest                # 396 tests
+uv run pyright               # type check (0 errors on touched files)
+uv run pytest                # 465 tests
 ```
