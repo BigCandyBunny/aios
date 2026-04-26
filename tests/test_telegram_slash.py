@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aios.api.app import create_app
@@ -20,6 +21,7 @@ from aios.models.article import (
     DownloadStatus,
     SummarizeStatus,
 )
+from aios.models.message import Message, MessageRole
 
 WEBHOOK_SECRET = "test-telegram-secret"
 
@@ -371,3 +373,134 @@ class TestWebhookSlashIntegration:
 
         assert response.status_code == 200
         mock_handle.assert_called_once()
+
+
+class TestSlashPersistsToHistory:
+    """Fix 1: slash command + reply must enter conversation history.
+
+    Without this, a follow-up question to the agent has no idea what
+    /more or /full just showed — the agent's load_conversation_history
+    call returns the dialogue *before* the slash command.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    @patch("aios.api.routes.telegram.handle_message", new_callable=AsyncMock)
+    @patch("aios.services.telegram.TelegramService.send_message", new_callable=AsyncMock)
+    async def test_more_writes_user_and_assistant_messages(
+        self,
+        mock_send: AsyncMock,
+        mock_handle: AsyncMock,
+        client: AsyncClient,
+        seeded_session_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """A successful /more call persists the command and the rendered card."""
+        mock_send.return_value = {"ok": True}
+
+        body = {
+            "message": {
+                "from": {"id": 100},
+                "chat": {"id": 100},
+                "text": "/more 42",
+            }
+        }
+
+        response = await client.post(
+            "/telegram/webhook",
+            content=json.dumps(body),
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 200
+        mock_handle.assert_not_called()
+
+        async with seeded_session_factory() as sess:
+            stmt = select(Message).where(Message.chat_id == 100).order_by(Message.id.asc())
+            messages = list((await sess.execute(stmt)).scalars().all())
+
+        roles = [m.role for m in messages]
+        assert MessageRole.USER in roles
+        assert MessageRole.ASSISTANT in roles
+        user_msg = next(m for m in messages if m.role == MessageRole.USER)
+        assistant_msg = next(m for m in messages if m.role == MessageRole.ASSISTANT)
+        assert user_msg.content == "/more 42"
+        assert "Example header for article 42" in assistant_msg.content
+
+
+class TestAgentErrorIsVisible:
+    """Fix 2: when the agent path raises, the user gets a Telegram message.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    @patch("aios.api.routes.telegram.handle_message", new_callable=AsyncMock)
+    @patch("aios.services.telegram.TelegramService.send_message", new_callable=AsyncMock)
+    async def test_agent_exception_sends_user_facing_error(
+        self,
+        mock_send: AsyncMock,
+        mock_handle: AsyncMock,
+        client: AsyncClient,
+    ) -> None:
+        """An exception inside handle_message produces a visible Telegram reply."""
+        mock_handle.side_effect = RuntimeError("simulated agent crash")
+        mock_send.return_value = {"ok": True}
+
+        body = {
+            "message": {
+                "from": {"id": 100},
+                "chat": {"id": 100},
+                "text": "any non-slash message",
+            }
+        }
+
+        response = await client.post(
+            "/telegram/webhook",
+            content=json.dumps(body),
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 200
+        mock_send.assert_called()
+        sent_text = mock_send.call_args.kwargs.get("text") or mock_send.call_args.args[1]
+        assert isinstance(sent_text, str)
+        lower = sent_text.lower()
+        assert "error" in lower or "wrong" in lower or "retry" in lower
+
+    @pytest.mark.anyio
+    @patch("aios.api.routes.telegram.handle_message", new_callable=AsyncMock)
+    @patch("aios.services.telegram.TelegramService.send_message", new_callable=AsyncMock)
+    async def test_failed_error_send_does_not_crash(
+        self,
+        mock_send: AsyncMock,
+        mock_handle: AsyncMock,
+        client: AsyncClient,
+    ) -> None:
+        """If the error notification itself fails, the webhook still returns 200."""
+        mock_handle.side_effect = RuntimeError("simulated agent crash")
+        mock_send.side_effect = RuntimeError("simulated telegram outage")
+
+        body = {
+            "message": {
+                "from": {"id": 100},
+                "chat": {"id": 100},
+                "text": "any non-slash message",
+            }
+        }
+
+        response = await client.post(
+            "/telegram/webhook",
+            content=json.dumps(body),
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET,
+                "Content-Type": "application/json",
+            },
+        )
+        # Webhook must not surface a 500 even when the error-send fails —
+        # otherwise Telegram retries and the user gets duplicates later.
+        assert response.status_code == 200

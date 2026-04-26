@@ -8,13 +8,16 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
+from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message, save_message
 from aios.api.dependencies import get_db_session_factory
 from aios.api.routes.slash_commands import dispatch_slash_command
 from aios.config import Settings
 from aios.metrics import TELEGRAM_MESSAGES
+from aios.models.message import MessageRole
 from aios.services.pdf import PdfService
 from aios.services.telegram import TelegramService
+
+AGENT_ERROR_REPLY = "Sorry — something went wrong handling that message. Please retry in a moment."
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +92,11 @@ async def telegram_webhook(
             chunks = slash_reply if isinstance(slash_reply, list) else [slash_reply]
             for chunk in chunks:
                 await telegram.send_message(chat_id=chat_id, text=chunk)
+            # Persist to conversation history so a follow-up agent turn can
+            # reference what the slash command just rendered. Without this,
+            # /more 42 → "use that to do a web search" loses all context.
+            await save_message(session_factory, chat_id, MessageRole.USER, text)
+            await save_message(session_factory, chat_id, MessageRole.ASSISTANT, "\n".join(chunks))
             TELEGRAM_MESSAGES.labels(status="slash").inc()
             return {"status": "ok", "action": "slash", "chat_id": chat_id}
 
@@ -111,4 +119,12 @@ async def telegram_webhook(
     except Exception:
         logger.exception("Error processing Telegram message from chat_id=%d", chat_id)
         TELEGRAM_MESSAGES.labels(status="error").inc()
+        try:
+            await telegram.send_message(chat_id=chat_id, text=AGENT_ERROR_REPLY)
+        except Exception:
+            logger.exception(
+                "Failed to send agent-error notice to chat_id=%d — "
+                "swallowing so Telegram does not retry",
+                chat_id,
+            )
         return {"status": "error", "action": "agent_error", "chat_id": chat_id}
