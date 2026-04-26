@@ -101,11 +101,19 @@ def _parse_article_id(arg: str) -> int | None:
 
 
 def _format_more(article: Article) -> str:
-    """Render an article's existing abstract into a terse Telegram block."""
+    """Render an article's summary into a terse Telegram block.
+
+    Uses ``summary_expanded`` (the ~80-token expanded fence) when populated,
+    silently falling back to the standard 3-line abstract when NULL — there
+    is no user-facing acknowledgement of which tier was served.
+    """
     lines = [article.header or article.title]
-    for line in (article.abstract_line1, article.abstract_line2, article.abstract_line3):
-        if line:
-            lines.append(line)
+    if article.summary_expanded:
+        lines.append(article.summary_expanded)
+    else:
+        for line in (article.abstract_line1, article.abstract_line2, article.abstract_line3):
+            if line:
+                lines.append(line)
     if article.source_url:
         lines.append(f"Source: {article.source_url}")
     return "\n".join(lines)

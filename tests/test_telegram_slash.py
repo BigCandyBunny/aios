@@ -39,7 +39,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
 async def seeded_session_factory(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> async_sessionmaker[AsyncSession]:
-    """Pre-load article id=42 with a known summary for slash-command lookup."""
+    """Pre-load articles 42 (no expanded) and 43 (with expanded) for slash-command tests."""
     async with session_factory() as sess:
         sess.add(
             Article(
@@ -56,6 +56,32 @@ async def seeded_session_factory(
                 abstract_line2="Solves: a worked example for slash-command tests",
                 abstract_line3="Takeaway: dispatch reads the existing 4-line abstract",
                 primary_tag="ai-ml",
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        sess.add(
+            Article(
+                id=43,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/example-43",
+                url_hash="hash43",
+                title="Example article 43",
+                slug="example-43",
+                raw_markdown=("Long body content. " * 500),
+                word_count=2400,
+                header="Example header for article 43",
+                abstract_line1="Type: deep-dive tutorial",
+                abstract_line2="Solves: progressive disclosure of dense content",
+                abstract_line3="Takeaway: expanded summary covers nuance",
+                primary_tag="ai-ml",
+                summary_expanded=(
+                    "Claim: pgvector hits 10ms p99 at 1M rows.\n"
+                    "Number: ~10x cheaper than Pinecone at this scale.\n"
+                    "Caveat: only with HNSW index, not IVFFlat.\n"
+                    "Reach for: when you already operate Postgres."
+                ),
+                summary_expanded_model="ollama:qwen3:8b",
                 download_status=DownloadStatus.COMPLETED,
                 summarize_status=SummarizeStatus.COMPLETED,
             )
@@ -118,6 +144,89 @@ class TestDispatchSlashCommand:
         assert "Type: x" in reply
         assert "/full 7" in reply
         assert len(reply) <= 600  # 500 budget + small hint suffix
+
+    @pytest.mark.anyio
+    async def test_more_renders_summary_expanded_when_present(self, session: AsyncSession) -> None:
+        """Phase 2: /more renders the expanded fence body when populated."""
+        expanded = (
+            "Claim: pgvector hits 10ms p99 at 1M rows.\n"
+            "Number: ~10x cheaper than Pinecone at this scale.\n"
+            "Caveat: only with HNSW index, not IVFFlat.\n"
+            "Reach for: when you already operate Postgres."
+        )
+        session.add(
+            Article(
+                id=11,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/eleven",
+                url_hash="hash11",
+                title="Eleven",
+                slug="eleven",
+                raw_markdown="x" * 100,
+                word_count=2400,
+                header="Eleven header",
+                abstract_line1="Type: tutorial",
+                abstract_line2="Solves: vector DB selection",
+                abstract_line3="Takeaway: Postgres is enough",
+                primary_tag="ai-ml",
+                summary_expanded=expanded,
+                summary_expanded_model="ollama:qwen3:8b",
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        await session.commit()
+
+        reply = await dispatch_slash_command("/more 11", session)
+
+        assert reply is not None
+        assert isinstance(reply, str)
+        assert "Eleven header" in reply
+        # Expanded content is rendered
+        assert "pgvector hits 10ms p99" in reply
+        assert "Reach for" in reply
+        # /full hint still present
+        assert "/full 11" in reply
+
+    @pytest.mark.anyio
+    async def test_more_silently_falls_back_when_expanded_null(
+        self, session: AsyncSession
+    ) -> None:
+        """Phase 2: /more silently uses the 3-line abstract when summary_expanded is NULL."""
+        session.add(
+            Article(
+                id=12,
+                source=ArticleSource.MEDIUM,
+                source_url="https://medium.com/p/twelve",
+                url_hash="hash12",
+                title="Twelve",
+                slug="twelve",
+                raw_markdown="x" * 100,
+                word_count=400,
+                header="Twelve header",
+                abstract_line1="Type: think-piece",
+                abstract_line2="Solves: nothing",
+                abstract_line3="Takeaway: skip it",
+                primary_tag="other",
+                # summary_expanded intentionally NULL
+                download_status=DownloadStatus.COMPLETED,
+                summarize_status=SummarizeStatus.COMPLETED,
+            )
+        )
+        await session.commit()
+
+        reply = await dispatch_slash_command("/more 12", session)
+
+        assert reply is not None
+        assert isinstance(reply, str)
+        # Standard 3-line abstract is shown
+        assert "Twelve header" in reply
+        assert "Type: think-piece" in reply
+        # No mention of expanded summary being unavailable
+        lower = reply.lower()
+        assert "expanded" not in lower
+        assert "no summary" not in lower
+        assert "not available" not in lower
 
     @pytest.mark.anyio
     async def test_full_returns_raw_markdown_or_split(self, session: AsyncSession) -> None:

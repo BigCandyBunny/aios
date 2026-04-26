@@ -171,6 +171,42 @@ async def search_articles(
     }
 
 
+@router.get("/{article_id}/summary")
+async def get_article_summary(article_id: int) -> dict[str, Any]:
+    """Return the structured summary card for an article — no body.
+
+    Used by the Telegram ``/more`` slash command and by the agent's
+    article-retrieval path so neither has to load the full ``raw_markdown``
+    when the caller only needs the abstract + optional expanded fence.
+
+    Author: Leif Naess
+
+    Args:
+        article_id: Article database ID.
+    """
+    session_factory = _get_session_factory()
+
+    async with session_factory() as session:
+        stmt = select(Article).where(Article.id == article_id)
+        article = (await session.execute(stmt)).scalar_one_or_none()
+
+    if article is None:
+        raise HTTPException(status_code=404, detail="Article not found")
+
+    return {
+        "id": article.id,
+        "source_url": article.source_url,
+        "header": article.header,
+        "abstract_line1": article.abstract_line1,
+        "abstract_line2": article.abstract_line2,
+        "abstract_line3": article.abstract_line3,
+        "primary_tag": article.primary_tag,
+        "summary_expanded": article.summary_expanded,
+        "summarize_status": article.summarize_status,
+        "word_count": article.word_count,
+    }
+
+
 @router.get("/{article_id}")
 async def get_article(article_id: int) -> dict[str, Any]:
     """Get full article content by ID.
