@@ -1,18 +1,41 @@
 """CLI orchestrator for Medium article ingestion pipeline.
 
 Subcommands:
-    download   — Register bookmark URLs and download pending articles
-    summarize  — Summarize downloaded articles via Ollama
-    generate   — Write summary cards and INDEX.md to context hub
-    push       — Commit and push hub changes to GitHub
-    status     — Show pipeline status counts
+    download        — Register bookmark URLs and download pending articles
+    summarize       — Summarize downloaded articles via Ollama
+    recategorize    — Re-classify articles into context hub areas via Ollama
+    reading-list    — Scrape Medium reading list page for new articles
+    bootstrap-state — Build/update state file from bookmark exports, report delta
+    generate        — Write summary cards and INDEX.md to context hub
+    push            — Commit and push hub changes to GitHub
+    status          — Show pipeline status counts
 
 Usage:
     uv run python scripts/ingest_medium.py download [--limit N] [--retry-failed]
     uv run python scripts/ingest_medium.py summarize [--limit N] [--batch-size 50]
+    uv run python scripts/ingest_medium.py recategorize [--limit N] [--batch-size 200]
+    uv run python scripts/ingest_medium.py reading-list [--scroll-limit 100]
+    uv run python scripts/ingest_medium.py bootstrap-state [--extra-html F ...] [--register]
     uv run python scripts/ingest_medium.py generate [--limit N]
     uv run python scripts/ingest_medium.py push
     uv run python scripts/ingest_medium.py status
+
+Reading List Workflow:
+    Medium's "Download your information" (Settings > Security) exports your
+    full reading list as numbered bookmark HTML files (bookmarks-NNNN.html).
+    These are the authoritative source for your reading list URLs.
+
+    1. Export from Medium and place files in data/bookmarks/
+    2. Run ``bootstrap-state`` to diff against the previous state file:
+       - Reports how many new articles were added since the last export
+       - Lists every new URL
+       - With ``--register``, queues new articles for download/summarize/publish
+    3. The state file (data/medium_reading_list.bin) is a pickled frozenset
+       of all known normalized URLs — updated atomically after each run.
+
+    The ``reading-list`` command is a supplement that scrapes the live
+    Medium reading list page (requires cookies) for quick checks between
+    full exports.
 
 Author: Leif Naess
 """
@@ -40,7 +63,14 @@ from aios.services.article_repository import (
 from aios.services.article_scraper import (
     build_medium_cookies,
     download_pending_articles,
+    extract_reading_list_urls,
+    extract_urls_from_bookmarks,
     ingest_bookmark_files,
+    load_known_urls,
+    normalize_url,
+    register_new_urls,
+    save_known_urls,
+    scrape_reading_list_urls,
 )
 from aios.services.article_summarizer import (
     SummarizationResult,
@@ -325,6 +355,136 @@ async def cmd_push(settings: Settings, _args: argparse.Namespace) -> None:
     print("Pushed to GitHub")
 
 
+async def cmd_reading_list(settings: Settings, args: argparse.Namespace) -> None:
+    """Scrape the Medium reading list page and register new articles.
+
+    Uses a binary state file to track previously seen URLs.  Only new
+    URLs (current set minus previous set) are registered in the database.
+
+    Author: Leif Naess
+
+    Args:
+        settings: Application settings.
+        args: Parsed CLI arguments.
+    """
+    if not settings.medium_sid:
+        print("Error: MEDIUM_SID not set in .env")
+        sys.exit(1)
+
+    state_path = Path(settings.medium_reading_list_state)
+    previous = load_known_urls(state_path)
+    print(f"Loaded {len(previous)} known URLs from state file")
+
+    cookies = build_medium_cookies(
+        sid=settings.medium_sid,
+        uid=settings.medium_uid,
+        cf_clearance=settings.medium_cf_clearance,
+        cfuvid=settings.medium_cfuvid,
+    )
+
+    print("Scraping Medium reading list page...")
+    current = await scrape_reading_list_urls(cookies, scroll_limit=args.scroll_limit)
+
+    if not current:
+        print("No URLs extracted — check cookies or page structure")
+        return
+
+    new_urls = current - previous
+    print(f"Found {len(current)} total URLs, {len(new_urls)} new")
+
+    if not new_urls:
+        print("No new articles to register")
+        save_known_urls(state_path, frozenset(current))
+        return
+
+    engine = create_engine(settings.database_url)
+    session_factory = create_session_factory(engine)
+
+    try:
+        async with session_factory() as session:
+            registered, skipped = await register_new_urls(session, new_urls)
+        print(f"Registered {registered} articles, {skipped} non-medium skipped")
+    finally:
+        await engine.dispose()
+
+    save_known_urls(state_path, frozenset(current))
+    print(f"State file updated: {state_path}")
+
+
+async def cmd_bootstrap_state(settings: Settings, args: argparse.Namespace) -> None:
+    """Build the binary state file from bookmark HTML exports and report delta.
+
+    Extracts all URLs from the bookmark files directory (and optional
+    extra HTML files), compares against the previous state file, reports
+    new articles, optionally registers them in the database, then updates
+    the state file.
+
+    Author: Leif Naess
+
+    Args:
+        settings: Application settings.
+        args: Parsed CLI arguments.
+    """
+    bookmarks_dir = Path(settings.medium_bookmarks_dir)
+    if not bookmarks_dir.exists():
+        print(f"Error: bookmarks dir not found: {bookmarks_dir}")
+        sys.exit(1)
+
+    bookmark_files = sorted(bookmarks_dir.glob("bookmarks-*.html"))
+    if not bookmark_files:
+        print(f"No bookmark files found in {bookmarks_dir}")
+        sys.exit(1)
+
+    # Collect all URLs from bookmark exports
+    all_urls: set[str] = set()
+    for bf in bookmark_files:
+        urls = extract_urls_from_bookmarks(bf)
+        for url in urls:
+            all_urls.add(normalize_url(url))
+
+    print(f"Bookmark files: {len(bookmark_files)} -> {len(all_urls)} unique URLs")
+
+    # Optionally include extra HTML files (e.g. saved reading list page)
+    for extra in args.extra_html:
+        extra_path = Path(extra)
+        if not extra_path.exists():
+            print(f"Warning: extra file not found: {extra_path}")
+            continue
+        html = extra_path.read_text(encoding="utf-8")
+        extra_urls = extract_reading_list_urls(html)
+        before = len(all_urls)
+        all_urls.update(extra_urls)
+        added = len(all_urls) - before
+        print(f"Extra HTML {extra_path.name}: {len(extra_urls)} URLs, {added} new")
+
+    # Compare against previous state
+    state_path = Path(settings.medium_reading_list_state)
+    previous = load_known_urls(state_path)
+    new_urls = all_urls - previous
+
+    print(f"\nPrevious state: {len(previous)} URLs")
+    print(f"Current total:  {len(all_urls)} URLs")
+    print(f"New articles:   {len(new_urls)}")
+
+    if new_urls:
+        print("\nNew URLs:")
+        for url in sorted(new_urls):
+            print(f"  {url}")
+
+        if args.register:
+            engine = create_engine(settings.database_url)
+            session_factory = create_session_factory(engine)
+            try:
+                async with session_factory() as session:
+                    registered, skipped = await register_new_urls(session, new_urls)
+                print(f"\nRegistered {registered} articles, {skipped} non-medium skipped")
+            finally:
+                await engine.dispose()
+
+    save_known_urls(state_path, frozenset(all_urls))
+    print(f"\nState file updated: {state_path}")
+
+
 async def cmd_status(settings: Settings, _args: argparse.Namespace) -> None:
     """Show pipeline status counts.
 
@@ -403,6 +563,35 @@ def main() -> None:
     )
     recat_parser.add_argument("--batch-size", type=int, default=200, help="Articles per batch")
 
+    # reading-list
+    rl_parser = subparsers.add_parser(
+        "reading-list",
+        help="Scrape Medium reading list for new articles",
+    )
+    rl_parser.add_argument(
+        "--scroll-limit",
+        type=int,
+        default=100,
+        help="Max scroll iterations (default 100)",
+    )
+
+    # bootstrap-state
+    bs_parser = subparsers.add_parser(
+        "bootstrap-state",
+        help="Build state file from bookmark exports, report delta",
+    )
+    bs_parser.add_argument(
+        "--extra-html",
+        nargs="*",
+        default=[],
+        help="Additional HTML files to include (e.g. saved reading list page)",
+    )
+    bs_parser.add_argument(
+        "--register",
+        action="store_true",
+        help="Register new URLs in the database for download",
+    )
+
     # generate
     gen_parser = subparsers.add_parser(
         "generate", help="Write summary cards and INDEX.md to context hub"
@@ -424,6 +613,8 @@ def main() -> None:
         "download": cmd_download,
         "summarize": cmd_summarize,
         "recategorize": cmd_recategorize,
+        "reading-list": cmd_reading_list,
+        "bootstrap-state": cmd_bootstrap_state,
         "generate": cmd_generate,
         "push": cmd_push,
         "status": cmd_status,

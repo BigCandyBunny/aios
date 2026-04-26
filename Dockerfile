@@ -40,6 +40,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-editable
 
+# Install Playwright Chromium and its system dependencies (article scraper)
+RUN uv run playwright install --with-deps chromium
+
 # Copy application code
 COPY src/ src/
 COPY alembic/ alembic/

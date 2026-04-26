@@ -42,6 +42,10 @@ def get_beat_schedule() -> dict[str, Any]:
             "task": "aios.worker.tasks.articles.download_pending",
             "schedule": float(_env_int("SCHEDULE_ARTICLES_DOWNLOAD", 3600)),
         },
+        "articles-scrape-reading-list": {
+            "task": "aios.worker.tasks.articles.scrape_reading_list",
+            "schedule": float(_env_int("SCHEDULE_ARTICLES_READING_LIST", 86400)),
+        },
         "notion-sync": {
             "task": "aios.worker.tasks.notion.sync_notion_pages",
             "schedule": float(_env_int("SCHEDULE_NOTION_SYNC", 21600)),

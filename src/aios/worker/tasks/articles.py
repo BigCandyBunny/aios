@@ -147,6 +147,79 @@ def sync_hub(self: object) -> dict[str, object]:
 
 
 @shared_task(
+    name="aios.worker.tasks.articles.scrape_reading_list",
+    bind=True,
+    max_retries=1,
+)
+def scrape_reading_list(self: object) -> dict[str, object]:
+    """Scrape Medium reading list and register new articles.
+
+    Uses binary state file for delta detection.  Runs via Celery Beat
+    on a configurable schedule (default 24 hours).
+
+    Author: Leif Naess
+    """
+    from pathlib import Path
+
+    from aios.config import Settings
+    from aios.database import create_engine, create_session_factory
+    from aios.services.article_scraper import (
+        build_medium_cookies,
+        load_known_urls,
+        register_new_urls,
+        save_known_urls,
+        scrape_reading_list_urls,
+    )
+
+    settings = Settings()  # type: ignore[call-arg]
+
+    if not settings.medium_sid:
+        return {"success": False, "error": "MEDIUM_SID not set"}
+
+    state_path = Path(settings.medium_reading_list_state)
+    previous = load_known_urls(state_path)
+
+    cookies = build_medium_cookies(
+        sid=settings.medium_sid,
+        uid=settings.medium_uid,
+        cf_clearance=settings.medium_cf_clearance,
+        cfuvid=settings.medium_cfuvid,
+    )
+
+    async def _run() -> dict[str, object]:
+        current = await scrape_reading_list_urls(cookies, scroll_limit=100)
+
+        if not current:
+            return {"success": False, "error": "No URLs extracted from reading list"}
+
+        new_urls = current - previous
+
+        if not new_urls:
+            save_known_urls(state_path, frozenset(current))
+            return {"success": True, "total": len(current), "new": 0, "registered": 0}
+
+        engine = create_engine(settings.database_url)
+        session_factory = create_session_factory(engine)
+
+        try:
+            async with session_factory() as session:
+                registered, skipped = await register_new_urls(session, new_urls)
+        finally:
+            await engine.dispose()
+
+        save_known_urls(state_path, frozenset(current))
+        return {
+            "success": True,
+            "total": len(current),
+            "new": len(new_urls),
+            "registered": registered,
+            "skipped_non_medium": skipped,
+        }
+
+    return asyncio.run(_run())
+
+
+@shared_task(
     name="aios.worker.tasks.articles.download_pending",
     bind=True,
     max_retries=1,

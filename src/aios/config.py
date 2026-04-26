@@ -64,7 +64,11 @@ class Settings(BaseSettings):
     medium_uid: str = ""
     medium_cf_clearance: str = ""
     medium_cfuvid: str = ""
-    medium_bookmarks_dir: str = "data/context-hub/all_medium_reading_list_articles_html"
+    medium_bookmarks_dir: str = "data/bookmarks"
+    medium_reading_list_state: str = "data/medium_reading_list.bin"
+
+    # Celery Beat — reading list scrape interval (seconds)
+    schedule_articles_reading_list: int = 86400  # 24 hours
 
     # Notion (accepts NOTION_DATABASE_ID or NOTION_DATABASE_IDS env var)
     notion_api_key: str = ""
