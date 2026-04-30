@@ -31,7 +31,9 @@ async def client(settings: Settings) -> AsyncGenerator[AsyncClient]:
     app = create_app(settings)
     app.router.lifespan_context = None  # type: ignore[assignment]
 
-    engine = create_engine("sqlite+aiosqlite:///")
+    engine = create_engine("sqlite+aiosqlite:///").execution_options(
+        schema_translate_map={"homelab": None}
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

@@ -137,6 +137,29 @@ class Settings(BaseSettings):
     # Webhooks
     webhook_secret: str = ""
 
+    # Homelab inspector — Proxmox API + Ollama probe
+    proxmox_api_base_url: str = ""
+    proxmox_api_user: str = ""
+    proxmox_token_name: str = ""
+    proxmox_api_token: str = ""
+    proxmox_verify_tls: bool = False
+    ollama_health_url: str = ""
+    homelab_inspector_cron: str = "0 6 * * *"
+
+    @property
+    def proxmox_auth_header(self) -> str:
+        """Return the Proxmox PVEAPIToken Authorization header value.
+
+        Combines user, token name, and secret as `USER!NAME=SECRET` per the
+        Proxmox API token spec.
+
+        Author: Leif Naess
+        """
+        return (
+            f"PVEAPIToken={self.proxmox_api_user}"
+            f"!{self.proxmox_token_name}={self.proxmox_api_token}"
+        )
+
     # Application
     aios_env: str = "development"
     log_level: str = "INFO"

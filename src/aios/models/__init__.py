@@ -1,19 +1,21 @@
 """SQLAlchemy ORM models.
 
-Import all models here so SQLAlchemy registers them for relationships and autogenerate.
+Re-exports ``Base`` (defined in :mod:`aios.models.base` to avoid circular
+imports) and registers every concrete model class with ``Base.metadata``
+by importing the modules that define them.
+
+Homelab inspector models are registered separately — see
+:mod:`aios.homelab.models` — to keep the dependency direction one-way
+(``aios.homelab`` depends on ``aios.models``, not the reverse).
 
 Author: Leif Naess
 """
 
-from sqlalchemy.orm import DeclarativeBase
+# Base must be imported before any concrete model module, because each
+# concrete module does `from aios.models import Base` at its top.
+from aios.models.base import Base as Base
 
-
-class Base(DeclarativeBase):
-    """Base class for all ORM models.
-
-    Author: Leif Naess
-    """
-
+# isort: split
 
 # Register all models — import order matters for relationship resolution.
 from aios.models.article import Article as Article  # noqa: E402

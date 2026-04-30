@@ -32,8 +32,17 @@ def test_database_url() -> str:
 
 @pytest.fixture
 async def engine(test_database_url: str) -> AsyncGenerator[AsyncEngine]:
-    """Create a test database engine and tables."""
+    """Create a test database engine and tables.
+
+    SQLite has no notion of Postgres schemas, so the homelab tables
+    (declared with ``schema="homelab"``) are translated to the default
+    schema for the duration of the test session.
+    """
     eng = create_engine(test_database_url)
+    if "sqlite" in test_database_url:
+        eng = eng.execution_options(  # type: ignore[assignment]
+            schema_translate_map={"homelab": None}
+        )
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield eng

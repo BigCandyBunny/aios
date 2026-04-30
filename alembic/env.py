@@ -7,6 +7,7 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
 
+import aios.homelab.models  # noqa: F401 — registers the homelab.* tables with Base.metadata
 from aios.config import Settings
 from aios.models import Base  # noqa: F401 — also registers Event, Result via __init__
 from alembic import context

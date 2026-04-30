@@ -1,6 +1,6 @@
 # AIOS
 
-Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, ingests and categorizes articles from Medium and Notion (live API sync), manages a knowledge store, triggers automations via n8n, sends daily briefings, and routes tasks to local LLMs for cost savings.
+Personal agentic AI system with a layered architecture for processing tasks via internet interactions. Monitors Gmail, converses via Telegram and web UI, researches PDFs, ingests and categorizes articles from Medium and Notion (live API sync), manages a knowledge store, triggers automations via n8n, sends daily briefings, inspects a Proxmox homelab on a daily cadence, and routes tasks to local LLMs for cost savings.
 
 ## Architecture
 
@@ -11,6 +11,7 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 - **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Reading-list scraper with binary delta-state for incremental ingestion. Hybrid summary tiering — articles over 2000 words get an additional ~80-token expanded abstract in PostgreSQL. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
 - **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
 - **Layer 7 — Telegram Surface:** Terse output mode (default) keeps chat agent and email summary replies under ~500 chars on iPhone. Slash commands `/more <id>` (summary card) and `/full <id>` (article body) are dispatched directly from the webhook before the agent — zero token cost. `/more` shows the expanded summary when present, silently falls back to the standard 3-line abstract.
+- **Layer 8 — Homelab Inspector:** Daily Celery Beat task queries the Proxmox VE API for VM inventory + per-disk attribution, per-storage usage, ZFS pool health, and a remote Ollama host probe. Persists snapshots to a Postgres `homelab` schema, regenerates `data/usecases_homelab/*.md` reports, fires a Telegram summary on every run with breach lines for storages over 90% used, degraded ZFS pools, or an offline GPU host. Partial-failure tolerant — a single failed probe marks that component `online=False` while the rest of the snapshot persists. Read-only in Phase 0; future phases extend to gated-execution Tofu/Ansible orchestration (see `planning_docs/homelab_agentic_plan.md`).
 
 ## Quick Start
 
@@ -65,7 +66,7 @@ uv run python scripts/smoke_test.py --telegram # Telegram agent only
 - **AI:** Pydantic AI, Anthropic Claude API (Haiku/Sonnet/Opus), Ollama (local LLMs)
 - **Frontend:** SvelteKit, TypeScript, Tailwind CSS
 - **Infrastructure:** Docker Compose, Caddy (HTTPS + reverse proxy)
-- **Integrations:** Gmail (OAuth2), Google Drive (PDF sync), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search)
+- **Integrations:** Gmail (OAuth2), Google Drive (PDF sync), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search), Proxmox VE API (homelab inventory)
 
 ## Project Structure
 
@@ -93,7 +94,7 @@ src/aios/
   worker/
     celery_app.py        # Celery factory (lazy init)
     beat_schedule.py     # Gmail check, article pipeline, Notion sync, daily briefing schedules
-    tasks/               # gmail, notify, agent_task, articles, notion, briefing, google_drive
+    tasks/               # gmail, notify, agent_task, articles, notion, briefing, google_drive, homelab
   workflows/
     engine.py            # WorkflowEngine — sequential node pipeline
     base.py              # BaseNode, BaseWorkflow ABCs
@@ -129,6 +130,15 @@ src/aios/
       article_lookup.py  # Typed search_articles + get_article_summary for the chat agent
       pdf_query.py       # Download, search, Q&A on PDFs
       n8n_trigger.py     # Workflow registry + trigger
+  homelab/
+    models.py            # Pydantic records + ORM rows in the `homelab` schema
+    tasks.py             # async run_inspector orchestrator (probes → snapshot → render)
+    inspector/
+      proxmox.py         # Proxmox VE API client, VM/storage/disk parsing
+      zfs.py             # ZFS pool metrics via Proxmox API
+      ollama.py          # GPU host health probe (partial-failure tolerant)
+      snapshot.py        # SnapshotWriter + diff-against-previous
+      renderer.py        # Markdown reports (vm_overview, disks, alerts)
   context/
     hub.py               # Git clone/pull/push manager
     loader.py            # Tiered loader with token budget
@@ -150,6 +160,7 @@ deploy/
 planning_docs/
   aios_plan_V2.md        # Implementation plan (Phases 0-14)
   bytedance_medium_notion_plan.md  # Article ingestion pipeline plan
+  homelab_agentic_plan.md  # Parallel track: gated-execution agents over Proxmox via Tofu/Ansible
   prompt_injection_audit.md  # Security analysis and mitigations
   user_guides/           # Customer Readiness Checklist, User Test Plan
 ```
@@ -189,7 +200,7 @@ Switching is a `.env` change — no code modification needed. Automatic fallback
 
 ```bash
 uv sync --all-extras         # install all dependencies
-make test                    # run tests (489 tests)
+make test                    # run tests (522 tests)
 make check                   # format + lint + typecheck + test
 make up                      # start PostgreSQL + Redis
 make down                    # stop services
@@ -202,5 +213,5 @@ make migrate                 # apply database migrations
 uv run ruff format .         # format
 uv run ruff check . --fix    # lint
 uv run pyright               # type check (0 errors on touched files)
-uv run pytest                # 489 tests
+uv run pytest                # 522 tests
 ```

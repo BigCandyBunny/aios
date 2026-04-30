@@ -709,6 +709,7 @@ Adds four capabilities: (1) live Notion database sync into the article pipeline,
 | `notion-sync` | Every 6 hours | Sync Notion database changes |
 | `google-drive-sync` | Every 6 hours | Sync PDFs from Google Drive folders |
 | `daily-briefing` | 07:00 UTC daily | Generate and send daily briefing |
+| `homelab-inspector` | 06:00 UTC daily | Probe Proxmox/ZFS/Ollama, snapshot homelab inventory, regenerate reports, post Telegram summary |
 
 ---
 
@@ -880,6 +881,116 @@ semantic mapping for free at the next hop, web grounding launders
 staleness, and self-curated corpora have a muted vocabulary-mismatch
 problem. Revisit only if a specific need surfaces (find-similar,
 clustering, or vocabulary-loss queries) that keyword cannot serve.
+
+---
+
+## Phase 20: Homelab Inspector
+
+### What it does
+Daily Celery Beat task queries the Proxmox VE API for VM inventory + per-disk attribution, per-storage usage, ZFS pool health, and a remote Ollama host probe. Persists snapshots to the Postgres `homelab` schema, regenerates `data/usecases_homelab/{homelab_vm_overview,homelab_disks,homelab_inspector_alerts}.md`, and posts a one-line Telegram summary on every run with breach lines for storages over 90% used, degraded ZFS pools, or an offline GPU host. Read-only in this phase — future phases extend to gated-execution Tofu/Ansible orchestration (see `planning_docs/homelab_agentic_plan.md`).
+
+### Prerequisites
+- Proxmox VE 8.x or 9.x reachable from the AIOS host
+- `aios` Postgres role must be able to `CREATE SCHEMA` (the migration provisions `homelab.*`)
+
+### Checklist
+
+- [ ] **Create the Proxmox API token**
+  In the Proxmox web UI: **Datacenter → Permissions → API Tokens → Add**.
+  - User: an account dedicated to inventory (e.g. `api-user@pam`)
+  - Token ID: a descriptive name (e.g. `homelab-automation`)
+  - Privilege Separation: **leave checked** (recommended; safer blast radius)
+  - Copy the secret UUID — it's shown only once
+
+- [ ] **Grant the token PVEAuditor**
+  **Datacenter → Permissions → Add → API Token Permission**:
+  - Path: `/`
+  - API Token: `<user>@<realm>!<token-id>` (e.g. `api-user@pam!homelab-automation`)
+  - Role: `PVEAuditor`
+  - Propagate: ✓
+  Also grant `PVEAuditor` to the **user** at `/` (User Permission), since Privilege Separation intersects user perms with token perms.
+
+  Or via the Proxmox shell:
+  ```bash
+  pveum acl modify / --tokens 'api-user@pam!homelab-automation' --roles PVEAuditor --propagate 1
+  pveum acl modify / --users 'api-user@pam' --roles PVEAuditor --propagate 1
+  ```
+
+- [ ] **Configure `.env`**
+  ```
+  PROXMOX_API_BASE_URL=https://<proxmox-host>:8006/api2/json
+  PROXMOX_API_USER=api-user@pam
+  PROXMOX_TOKEN_NAME=homelab-automation
+  PROXMOX_API_TOKEN=<UUID secret>
+  PROXMOX_VERIFY_TLS=false                 # homelab self-signed cert; set true if you trust the CA
+  OLLAMA_HEALTH_URL=                        # leave blank to derive from OLLAMA_BASE_URL + /api/tags
+  HOMELAB_INSPECTOR_CRON=0 6 * * *          # 5-field cron (UTC); default = daily 06:00
+  ```
+
+- [ ] **Smoke-test the token**
+  ```bash
+  curl -sk -w "HTTP %{http_code}\n" \
+    -H "Authorization: PVEAPIToken=$PROXMOX_API_USER!$PROXMOX_TOKEN_NAME=$PROXMOX_API_TOKEN" \
+    "$PROXMOX_API_BASE_URL/access/permissions" | jq '.data | keys'
+  ```
+  Expected: HTTP 200, with paths like `/`, `/nodes`, `/storage`, `/vms` each carrying `Datastore.Audit`, `Sys.Audit`, `VM.Audit`, ….
+  An empty `data: {}` means the ACL didn't land — re-do the previous step.
+
+- [ ] **Apply the migration**
+  ```bash
+  uv run alembic upgrade head
+  ```
+  Creates the `homelab` schema with five tables: `snapshot`, `vm`, `storage`, `zfs_pool`, `gpu_host`.
+
+- [ ] **Run the inspector once manually**
+  ```bash
+  uv run python -c "
+  import asyncio
+  from aios.homelab.tasks import configure_from_settings, run_inspector
+  async def main():
+      configure_from_settings()
+      return await run_inspector()
+  print(asyncio.run(main()))
+  "
+  ```
+  Expected: `{'snapshot_id': N, 'vm_count': ..., 'storage_count': ..., 'zfs_pool_count': ..., 'gpu_host_online': True, 'alerts': [...]}`.
+
+- [ ] **Verify persistence**
+  ```bash
+  docker compose exec -T postgres psql -U aios -d aios \
+    -c "SELECT id, taken_at FROM homelab.snapshot ORDER BY id DESC LIMIT 3;" \
+    -c "SELECT name, total_bytes, used_bytes FROM homelab.storage WHERE snapshot_id = (SELECT max(id) FROM homelab.snapshot);"
+  ```
+
+- [ ] **Verify report files**
+  ```bash
+  ls -la data/usecases_homelab/
+  cat data/usecases_homelab/homelab_inspector_alerts.md
+  ```
+
+- [ ] **Restart Celery Beat** so the new schedule entry is picked up:
+  ```bash
+  bash scripts/start_aios.sh --stop
+  bash scripts/start_aios.sh --dvlp
+  ```
+
+### What you'll see
+
+A Telegram summary like the following lands every day at 06:00 UTC (or whenever `HOMELAB_INSPECTOR_CRON` fires) and after every manual run:
+
+```
+*Homelab Inspector* — snapshot #12 · 15 VMs · 5 storages · 2 ZFS · GPU online
+- fast10: 94.5% used
+```
+
+If the inspector itself fails, the summary becomes `*Homelab Inspector — FAILED*` with the exception class and truncated message — Telegram outages never fail the task itself.
+
+### Security notes
+- Token uses `PVEAuditor` only — read-only across the whole cluster
+- `.env` has the secret at `600` permissions; never commit the token
+- `PROXMOX_VERIFY_TLS=false` is intended for homelab self-signed certs; set to `true` if you trust the CA on the AIOS host
+- Each probe runs in its own try/except — a partial failure (e.g. Ollama offline) marks that component `online=False` and the rest of the snapshot persists
+- Snapshot retention is unbounded in this phase (rows are tiny); revisit pruning when volume becomes meaningful
 
 ---
 
@@ -1095,6 +1206,15 @@ SUMMARY_EXPANDED_WORD_THRESHOLD=2000   # min word count to emit ~80-token expand
 # Daily briefing timing (UTC, optional — defaults shown)
 DAILY_BRIEFING_HOUR=7
 DAILY_BRIEFING_MINUTE=0
+
+# Homelab inspector (Proxmox VE API)
+PROXMOX_API_BASE_URL=                  # https://<proxmox-host>:8006/api2/json
+PROXMOX_API_USER=                      # e.g. api-user@pam (must include realm)
+PROXMOX_TOKEN_NAME=                    # token ID/name from Datacenter → API Tokens
+PROXMOX_API_TOKEN=                     # UUID secret shown once on token creation
+PROXMOX_VERIFY_TLS=false               # homelab self-signed cert; set true if you trust the CA
+OLLAMA_HEALTH_URL=                     # leave blank to derive from OLLAMA_BASE_URL + /api/tags
+HOMELAB_INSPECTOR_CRON=0 6 * * *       # 5-field cron in UTC; default = daily 06:00
 
 # CORS (comma-separated origins for production)
 CORS_ORIGINS=http://localhost:5173  # Add production domain
