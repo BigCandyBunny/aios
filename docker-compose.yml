@@ -86,6 +86,7 @@ services:
       - aios_documents:/app/documents
       - ./data/context-hub:/app/data/context-hub
       - aios_etl_context_hub:/app/data/etl-context-hub
+      - ./data/usecases_homelab:/app/data/usecases_homelab
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,6 +1,6 @@
 # AIOS Homelab — Future Roadmap V1
 
-**Status anchor:** Phase 0 (inventory inspector) shipped 2026-04-30. Daily 06:00 UTC Beat fires `aios.worker.tasks.homelab.run_inspector` and Telegrams a summary. fast10 at 94.5% used is the live alert. Snapshot-driven situational awareness is now the foundation every later phase reasons against.
+**Status anchor:** Phase 0 (inventory inspector) shipped 2026-04-30. Daily 06:00 UTC Beat fires `aios.worker.tasks.homelab.run_inspector` and Telegrams a summary. fast10 was at 94.5% used at Phase 0 ship; manual cleanup and VM consolidation by Leif (2026-05-05) brought it to 69.8% — already below the 80% target Phase 5 was meant to drive toward. Snapshot-driven situational awareness is now the foundation every later phase reasons against.
 
 **Document evolves with each phase.** Decisions are dated and immutable; phases get amended in place. When a decision is overturned, the original entry stays in the table (struck through) and points to its successor — preserves the audit trail of *why* we changed direction.
 
@@ -57,7 +57,7 @@ Build feature **#1 (VM right-sizing recommender)** on top of the existing inspec
 
 Leif decides what to act on. No autonomous changes — Phase 6 hasn't shipped yet.
 
-**Acceptance:** First weekly report identifies ≥3 candidate actions. After Leif acts on them, fast10 RAM allocation drops below 200 GB, freeing ≥40 GB headroom for the K8s cluster.
+**Acceptance:** First weekly report identifies ≥3 candidate actions. After Leif acts on them, fast10 *RAM* allocation drops below 200 GB, freeing ≥40 GB headroom for the K8s cluster. (Storage utilization on fast10 is no longer the binding constraint — Leif's manual cleanup on 2026-05-05 already took it from 94.5% to 69.8%. RAM allocation is the remaining K8s blocker.)
 
 **Tests:** TDD per usual. `tests/homelab/inspector/test_rightsizing.py`.
 
@@ -146,9 +146,9 @@ This cluster is the runtime for everything in Track B going forward.
 Inherits from the existing homelab plan unchanged:
 
 - **NFS rebuild via IaC** — validates the Tofu/Ansible pattern on a non-critical service. Confirmed safe to repurpose the existing NFS VM 108: a backup of the current NFS data is in place, so the rebuild can decommission and re-provision without preserving the old VM.
-- **Storage tier policy + feature #3 (auto-tiering proposer)** — propose fast10 → tank10 migrations based on inspector data + ZFS arc stats + in-guest mtimes (collected via Ansible)
+- **Storage tier policy + feature #3 (auto-tiering proposer)** — propose fast10 → tank10 migrations based on inspector data + ZFS arc stats + in-guest mtimes (collected via Ansible).
 
-After Phase 5, fast10 should be back below 80% used.
+The auto-tiering proposer's *urgency* dropped on 2026-05-05 once Leif's manual cleanup brought fast10 from 94.5% to 69.8% — the proposer is now a hygiene/automation play rather than a pressure-relief play, and the order of operations in Phase 5 is purely sequencing of the IaC pattern rollout.
 
 ### Phase 6 — Gated-execution agent + Self-healing watchdog
 
