@@ -81,9 +81,11 @@ services:
       REDIS_PORT: 6379
     volumes:
       - ./credentials:/app/credentials
+      - ./credentials/aios-context-deploy:/root/.ssh/id_ed25519:ro
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
       - ./data/context-hub:/app/data/context-hub
+      - aios_etl_context_hub:/app/data/etl-context-hub
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,6 +143,7 @@ volumes:
   aios_frontend_build:
   aios_caddy_data:
   aios_caddy_config:
+  aios_etl_context_hub:
 
 networks:
   aios:

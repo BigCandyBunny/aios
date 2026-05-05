@@ -26,10 +26,17 @@ RUN npm run build
 FROM python:3.13-slim AS app
 
 # System dependencies for psycopg2, git (context hub), and PyMuPDF
+# openssh-client + pre-seeded known_hosts let GitPython clone/push the
+# context hub via the SSH deploy key mounted at /root/.ssh/id_ed25519.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
+    openssh-client \
     libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /root/.ssh \
+    && ssh-keyscan -t rsa,ecdsa,ed25519 github.com >> /root/.ssh/known_hosts \
+    && chmod 700 /root/.ssh \
+    && chmod 600 /root/.ssh/known_hosts
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
