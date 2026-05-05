@@ -306,17 +306,37 @@ Connects AIOS to a GitHub-hosted markdown knowledge store. Agents can read and w
   ```
   Each folder needs `.abstract.md` (one line) and `.overview.md` (50-200 lines).
 
-- [ ] **Configure SSH access**
-  Ensure the server can push to the context hub repo:
+- [ ] **Configure SSH access — host workers (development)**
+  In `--dvlp` mode the Celery worker runs on your host and inherits your SSH agent. Verify the host can reach GitHub:
   ```bash
   ssh -T git@github.com
   # Should say: "Hi username! You've successfully authenticated..."
   ```
 
+- [ ] **Configure deploy key — Docker workers (production)**
+  In `--prod` mode the worker runs inside the `aios-celery-worker` container with no access to your host SSH agent. Generate a repo-scoped deploy key, add it to GitHub, and let the existing `docker-compose.yml` mount handle the rest:
+  ```bash
+  ssh-keygen -t ed25519 -f credentials/aios-context-deploy -N "" -C "aios-celery-worker"
+  chmod 600 credentials/aios-context-deploy
+  cat credentials/aios-context-deploy.pub
+  ```
+  Add the public key in GitHub: repo → Settings → Deploy keys → Add deploy key. **Tick "Allow write access"** — `sync_hub` pushes commits.
+
+  The image installs `openssh-client` and pre-seeds `/root/.ssh/known_hosts` via `ssh-keyscan github.com` at build time (`Dockerfile:28-39`). The compose file (`docker-compose.yml:82-93`) mounts the private key read-only at `/root/.ssh/id_ed25519` and persists the ETL clone in the named volume `aios_etl_context_hub` so it survives container restarts.
+
+  Verify after `docker compose up -d --build celery-worker`:
+  ```bash
+  docker exec aios-celery-worker \
+    ssh -T -o StrictHostKeyChecking=accept-new git@github.com
+  # expect: "Hi <org>/aios-context! You've successfully authenticated..."
+  ```
+  If you ever need to force a re-clone (e.g. corrupted volume): `docker volume rm aios_etl_context_hub`.
+
 - [ ] **Update `.env`**
   ```
   CONTEXT_HUB_REPO_URL=git@github.com:your-org/aios-context.git
   CONTEXT_HUB_LOCAL_PATH=data/context-hub
+  CONTEXT_HUB_ETL_CLONE_PATH=data/etl-context-hub   # default; matches the volume mount
   ```
 
 - [ ] **Verify access**
@@ -1019,9 +1039,22 @@ For production deployment via Docker:
   DOMAIN=justresults.no
   CORS_ORIGINS=https://justresults.no
   ```
+- [ ] **Provision the context hub deploy key** (one-time, see Phase 4 for full steps)
+  The `celery-worker` container needs `credentials/aios-context-deploy` present *before* the first build, and the corresponding public key must be added to the context hub repo with write access. Skipping this surfaces as `cannot run ssh: No such file or directory` in `articles.sync_hub` runs.
 - [ ] **Build and start**
   ```bash
   docker compose up -d --build
+  ```
+  After pulling new task code into a running stack, you must rebuild the worker and beat images for the new tasks to register:
+  ```bash
+  git pull origin main
+  docker compose build celery-worker celery-beat app
+  docker compose up -d celery-worker celery-beat app
+  ```
+  Skipping the rebuild surfaces as `Received unregistered task of type 'aios.worker.tasks.X'` in `docker logs aios-celery-worker`. Verify the new task is registered:
+  ```bash
+  docker exec aios-celery-worker \
+    uv run celery -A aios.worker.celery_app:app inspect registered | grep <new_task_name>
   ```
 - [ ] **Register Telegram webhook**
   ```bash
@@ -1251,3 +1284,6 @@ LOG_LEVEL=INFO
 | `/metrics` returns empty | Metrics populate after first request — hit `/health` first |
 | Docker app can't reach database | Ensure `POSTGRES_HOST` is not overridden in `.env` — docker-compose sets it to `postgres` |
 | Caddy returns 502 | App container not ready yet — check `docker compose logs app` |
+| `cannot run ssh: No such file or directory` in worker logs | Worker image pre-dates `openssh-client`; `docker compose build celery-worker && docker compose up -d celery-worker` |
+| `Received unregistered task of type 'aios.worker.tasks.X'` | Worker image pre-dates the new task code; rebuild celery-worker AND celery-beat (the schedule entry on beat resolves the task name) |
+| Inspector / sync_hub never fires despite Beat scheduling it | `aios-celery-worker` is stopped (`docker compose ps -a`); `docker compose up -d celery-worker` |

@@ -192,7 +192,9 @@ Send each message to your bot and verify the response:
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | "Context hub is not configured" | Missing env vars | Set `CONTEXT_HUB_REPO_URL` in `.env` |
-| Clone fails | SSH key not configured | Run `ssh -T git@github.com` to verify |
+| Clone fails (host worker, `--dvlp`) | Host SSH key not configured | Run `ssh -T git@github.com` to verify |
+| `cannot run ssh: No such file or directory` (Docker worker, `--prod`) | Worker image lacks `openssh-client` or deploy key not mounted | Verify `docker exec aios-celery-worker which ssh` returns a path; verify `ls -l /root/.ssh/id_ed25519` shows the mounted key; rebuild if not (`docker compose build celery-worker`) |
+| `Permission denied (publickey)` from container | Deploy key not added to repo, or write access not granted | Add `credentials/aios-context-deploy.pub` as a deploy key on `<org>/aios-context` with "Allow write access" ticked |
 | Push fails | No write access | Check deploy key or SSH key permissions on the repo |
 | "No overview found" | Folder doesn't exist in hub | Check the context hub repo structure |
 
@@ -655,20 +657,35 @@ You receive an email about a research paper. AIOS summarizes it, you ask the age
    ```bash
    docker compose ps
    ```
-   **Expected:** All containers show "Up" or "healthy".
+   **Expected:** All containers show "Up" or "healthy". Pay attention to `aios-celery-worker` specifically — Beat enqueues tasks regardless, but without a running worker nothing actually fires.
 
-4. **Verify API:**
+4. **Verify the worker can reach GitHub via the deploy key:**
+   ```bash
+   docker exec aios-celery-worker \
+     ssh -T -o StrictHostKeyChecking=accept-new git@github.com
+   ```
+   **Expected:** `Hi <org>/aios-context! You've successfully authenticated, but GitHub does not provide shell access.` (exit code 1 from SSH itself is normal here.)
+
+5. **Verify scheduled tasks are registered in the running image:**
+   ```bash
+   docker exec aios-celery-worker \
+     uv run celery -A aios.worker.celery_app:app inspect registered \
+     | grep -E "homelab|sync_hub|sync_notion|google_drive|briefing"
+   ```
+   **Expected:** All five task names listed. If any are missing, the image was built before that feature landed — rebuild celery-worker and celery-beat.
+
+6. **Verify API:**
    ```bash
    curl http://localhost:8000/health
    ```
    **Expected:** `{"status":"ok"}`
 
-5. **Verify metrics:**
+7. **Verify metrics:**
    ```bash
    curl http://localhost:8000/metrics | head -5
    ```
 
-6. **Stop production stack:**
+8. **Stop production stack:**
    ```bash
    bash scripts/start_aios.sh --stop
    ```
@@ -684,6 +701,9 @@ If you don't have Docker configured for the full stack yet, skip this test. Deve
 | App can't connect to DB | `POSTGRES_HOST` wrong | Don't override in `.env` — docker-compose sets it |
 | Caddy 502 error | App not ready | Wait 30 seconds, check `docker compose logs app` |
 | Caddy port 443 conflict | Tailscale Funnel using 443 | Use `--prod` without `--caddy` (Funnel handles HTTPS) |
+| `cannot run ssh` in worker | `openssh-client` or deploy key missing in image | Ensure `credentials/aios-context-deploy` exists, then `docker compose build celery-worker && docker compose up -d celery-worker` |
+| `Received unregistered task of type 'aios.worker.tasks.X'` | Worker/beat image pre-dates the new task | `docker compose build celery-worker celery-beat && docker compose up -d celery-worker celery-beat` |
+| Beat schedules tasks but nothing executes | `aios-celery-worker` is exited (`docker compose ps -a`) | `docker compose up -d celery-worker` — `restart: unless-stopped` won't auto-start a manually stopped container |
 
 ---
 

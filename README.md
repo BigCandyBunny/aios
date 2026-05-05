@@ -11,7 +11,7 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 - **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Reading-list scraper with binary delta-state for incremental ingestion. Hybrid summary tiering — articles over 2000 words get an additional ~80-token expanded abstract in PostgreSQL. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
 - **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
 - **Layer 7 — Telegram Surface:** Terse output mode (default) keeps chat agent and email summary replies under ~500 chars on iPhone. Slash commands `/more <id>` (summary card) and `/full <id>` (article body) are dispatched directly from the webhook before the agent — zero token cost. `/more` shows the expanded summary when present, silently falls back to the standard 3-line abstract.
-- **Layer 8 — Homelab Inspector:** Daily Celery Beat task queries the Proxmox VE API for VM inventory + per-disk attribution, per-storage usage, ZFS pool health, and a remote Ollama host probe. Persists snapshots to a Postgres `homelab` schema, regenerates `data/usecases_homelab/*.md` reports, fires a Telegram summary on every run with breach lines for storages over 90% used, degraded ZFS pools, or an offline GPU host. Partial-failure tolerant — a single failed probe marks that component `online=False` while the rest of the snapshot persists. Read-only in Phase 0; future phases extend to gated-execution Tofu/Ansible orchestration (see `planning_docs/homelab_agentic_plan.md`).
+- **Layer 8 — Homelab Inspector:** Daily Celery Beat task queries the Proxmox VE API for VM inventory + per-disk attribution, per-storage usage, ZFS pool health, and a remote Ollama host probe. Persists snapshots to a Postgres `homelab` schema, regenerates `data/usecases_homelab/*.md` reports, fires a Telegram summary on every run with breach lines for storages over 90% used, degraded ZFS pools, or an offline GPU host. Partial-failure tolerant — a single failed probe marks that component `online=False` while the rest of the snapshot persists. Read-only in Phase 0; future phases extend to gated-execution Tofu/Ansible orchestration plus a Forward K8s track (Talos + Cilium + Cloudflare Tunnels, no Helm) for SME-grade customer deliverables. Plans: `planning_docs/homelab_agentic_plan.md` for the original gated-execution design, `planning_docs/Future_plans_AIOS_Homelab.md` for the V1 roadmap including the K8s track.
 
 ## Quick Start
 
@@ -50,6 +50,15 @@ bash scripts/start_aios.sh --prod # Build and start all containers
 
 # Production with Caddy reverse proxy (instead of Tailscale):
 bash scripts/start_aios.sh --prod --caddy
+```
+
+**Production prerequisite — context hub deploy key.** In `--prod` mode the `celery-worker` container has no host SSH agent, so it can't push to the context hub repo by default. Generate a repo-scoped ed25519 deploy key (`credentials/aios-context-deploy`), add the public half to the context hub repo with write access, and let the existing compose mount handle the rest. Full steps in CRC Phase 4.
+
+**After pulling new task code** (e.g. a new Celery Beat task), rebuild the worker and beat images so the task name registers — otherwise Beat will enqueue tasks the worker can't dispatch:
+
+```bash
+docker compose build celery-worker celery-beat app
+docker compose up -d celery-worker celery-beat app
 ```
 
 ### Smoke Test
