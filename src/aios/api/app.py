@@ -15,6 +15,7 @@ from aios.api.auth import AuthMiddleware
 from aios.api.dependencies import set_redis_client, set_session_factory
 from aios.api.metrics_middleware import MetricsMiddleware
 from aios.api.routes import (
+    agent,
     articles,
     auth,
     briefings,
@@ -123,5 +124,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(context.router)
     app.include_router(webhooks.router)
     app.include_router(telegram.router)
+    app.include_router(agent.router)
 
     return app

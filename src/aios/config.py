@@ -134,6 +134,10 @@ class Settings(BaseSettings):
     admin_password: str = ""
     cors_origins: str = "http://localhost:5173"
 
+    # Static API key for service callers (e.g. the AIS-OS daemon) hitting
+    # POST /api/agent/query. Distinct from the web-UI session/admin_password.
+    agent_api_key: str = ""
+
     # Webhooks
     webhook_secret: str = ""
 

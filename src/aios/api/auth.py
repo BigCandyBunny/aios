@@ -37,7 +37,7 @@ PUBLIC_PATHS = {
     "/api/auth/logout",
     "/api/auth/check",
 }
-PUBLIC_PREFIXES = ("/webhooks/", "/telegram/")
+PUBLIC_PREFIXES = ("/webhooks/", "/telegram/", "/api/agent/")
 
 
 def _hash_password(password: str) -> str:
