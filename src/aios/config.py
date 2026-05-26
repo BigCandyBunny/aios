@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     # POST /api/agent/query. Distinct from the web-UI session/admin_password.
     agent_api_key: str = ""
 
+    # Rate limit for POST /api/agent/query (requests per minute; 0 disables).
+    agent_rate_limit_per_minute: int = 20
+
     # Webhooks
     webhook_secret: str = ""
 

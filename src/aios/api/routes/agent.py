@@ -11,12 +11,13 @@ Author: Leif Naess
 
 import hmac
 import logging
+import time
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
-from aios.api.dependencies import get_db_session_factory
+from aios.api.dependencies import get_db_session_factory, get_redis_client
 from aios.config import Settings
 from aios.services.pdf import PdfService
 
@@ -83,6 +84,21 @@ async def agent_query(
     if not hmac.compare_digest(x_api_key, expected_key):
         logger.warning("Invalid agent API key on /api/agent/query")
         raise HTTPException(status_code=403, detail="Invalid API key")
+
+    # Rate limit — fixed per-minute window in Redis. Caps token burn and abuse
+    # if the key leaks. 0 disables. Fails open if Redis is unavailable.
+    limit = settings.agent_rate_limit_per_minute
+    if limit > 0:
+        redis = get_redis_client()
+        if redis is not None:
+            window = int(time.time() // 60)
+            rl_key = f"aios:ratelimit:agent:{window}"
+            count = await redis.incr(rl_key)
+            if count == 1:
+                await redis.expire(rl_key, 60)
+            if count > limit:
+                logger.warning("Agent query rate limit exceeded (%d/min)", limit)
+                raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
     session_factory = get_db_session_factory()
     if session_factory is None:
