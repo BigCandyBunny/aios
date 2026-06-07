@@ -83,4 +83,6 @@ Phases 0-14 complete. Article ingestion pipeline operational. See `planning_docs
 | 17 | Notion live sync, article search improvement, n8n webhook receiver | Done |
 | 18 | Google Drive PDF sync (3-layer dedup, dual storage, Beat schedule) | Done |
 
+**Email cadence:** `gmail-check` ingests unread mail every `GMAIL_CHECK_INTERVAL_SECONDS` into `processed_emails` (de-duplicated); it sends no per-cycle Telegram message. Email is surfaced once per day in the daily briefing (`DAILY_BRIEFING_HOUR` UTC).
+
 396 tests across 37 test files. UAT (Tests 1-10) passed 2026-03-31. Context hub validation 18/19 passing.

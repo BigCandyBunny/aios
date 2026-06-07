@@ -86,8 +86,8 @@ class TestRecordNewEmails:
                 select(ProcessedEmail).where(ProcessedEmail.gmail_message_id == "big")
             )
         ).scalar_one()
-        assert len(row.subject) == 500
-        assert len(row.sender) == 255
+        assert row.subject is not None and len(row.subject) == 500
+        assert row.sender is not None and len(row.sender) == 255
 
 
 class TestIngestUnreadEmails:
