@@ -11,9 +11,13 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+if TYPE_CHECKING:
+    from aios.services.claude import ClaudeService
 
 from aios.models.article import Article, DownloadStatus, SummarizeStatus
 from aios.models.briefing import Briefing
@@ -24,6 +28,16 @@ from aios.models.message import Message, MessageRole
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_MAX_LENGTH = 4096
+
+
+def truncate_for_telegram(text: str) -> str:
+    """Cap text at Telegram's max message length, with an ellipsis if cut.
+
+    Author: Leif Naess
+    """
+    if len(text) > _TELEGRAM_MAX_LENGTH:
+        return text[: _TELEGRAM_MAX_LENGTH - 3] + "..."
+    return text
 
 
 @dataclass
@@ -61,6 +75,26 @@ class EmailStats:
     count: int = 0
     subjects: list[str] = field(default_factory=list)
     entries: list[EmailEntry] = field(default_factory=list)
+
+
+async def summarize_email_entries(claude: "ClaudeService", entries: list[EmailEntry]) -> str:
+    """Produce one Claude summary covering all of the period's emails.
+
+    Uses the stored snippet as the body — we do not persist full bodies.
+
+    Author: Leif Naess
+
+    Args:
+        claude: A ClaudeService (or compatible) with ``asummarize_batch``.
+        entries: Email entries for the reporting period.
+
+    Returns:
+        A single summary string, or "" when there are no entries.
+    """
+    if not entries:
+        return ""
+    payload = [{"sender": e.sender, "subject": e.subject, "body": e.snippet} for e in entries]
+    return await claude.asummarize_batch(payload, max_per_summary=len(payload))
 
 
 def escape_telegram_markdown(text: str) -> str:
@@ -144,6 +178,8 @@ async def get_recent_email_activity(session: AsyncSession, since: datetime) -> E
     Returns:
         EmailStats with count, up to 10 recent entries (sender/subject/snippet),
         and up to 5 recent subjects (legacy, derived from entries).
+        Fields are RAW — Telegram escaping is applied at render time in
+        ``format_briefing_message``.
     """
     count_stmt = select(func.count(ProcessedEmail.id)).where(ProcessedEmail.processed_at >= since)
     count = (await session.execute(count_stmt)).scalar_one()
@@ -161,9 +197,9 @@ async def get_recent_email_activity(session: AsyncSession, since: datetime) -> E
     rows = (await session.execute(entries_stmt)).all()
     entries = [
         EmailEntry(
-            sender=escape_telegram_markdown((sender or "unknown")[:100]),
-            subject=escape_telegram_markdown((subject or "(no subject)")[:100]),
-            snippet=escape_telegram_markdown((snippet or "")[:140]),
+            sender=(sender or "unknown")[:100],
+            subject=(subject or "(no subject)")[:100],
+            snippet=(snippet or "")[:140],
         )
         for sender, subject, snippet in rows
     ]
@@ -267,12 +303,15 @@ def format_briefing_message(
         lines.append(f"  Processed: {email_stats.count}")
         if email_stats.entries:
             for entry in email_stats.entries:
-                lines.append(f"  - *{entry.subject}* — {entry.sender}")
+                lines.append(
+                    f"  - *{escape_telegram_markdown(entry.subject)}*"
+                    f" — {escape_telegram_markdown(entry.sender)}"
+                )
                 if entry.snippet:
-                    lines.append(f"    {entry.snippet}")
+                    lines.append(f"    {escape_telegram_markdown(entry.snippet)}")
         else:
             for subject in email_stats.subjects:
-                lines.append(f"  - {subject}")
+                lines.append(f"  - {escape_telegram_markdown(subject)}")
         lines.append("")
 
         # Chat
@@ -287,11 +326,7 @@ def format_briefing_message(
             lines.append(f"  {' | '.join(event_parts)}")
 
     message = "\n".join(lines)
-
-    if len(message) > _TELEGRAM_MAX_LENGTH:
-        message = message[: _TELEGRAM_MAX_LENGTH - 3] + "..."
-
-    return message
+    return truncate_for_telegram(message)
 
 
 async def generate_briefing(session: AsyncSession) -> Briefing:

@@ -4,7 +4,7 @@ Author: Leif Naess
 """
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import sqlalchemy.exc
@@ -160,7 +160,7 @@ class TestGetRecentEmailActivity:
         stats = await get_recent_email_activity(session, since)
         assert stats.count == 1
         assert len(stats.subjects) == 1
-        assert "\\*bold\\*" in stats.subjects[0]  # escaped
+        assert "*bold*" in stats.subjects[0]  # raw; escaping applied at render time
 
     @pytest.mark.anyio
     async def test_limits_to_five_subjects(self, session: AsyncSession) -> None:
@@ -447,3 +447,60 @@ class TestEmailEntriesInMessage:
 
         assert "billing@vendor.com" in message
         assert "Invoice ready" in message
+
+    def test_escapes_entry_markdown(self) -> None:
+        """Entry fields with Markdown specials are escaped in the message."""
+        now = datetime.now(UTC)
+        message = format_briefing_message(
+            article_stats=ArticleStats(),
+            email_stats=EmailStats(
+                count=1,
+                entries=[EmailEntry(sender="a@x.com", subject="Re: *deal*", snippet="x")],
+            ),
+            chat_count=0,
+            event_counts={},
+            period_start=now - timedelta(days=1),
+            period_end=now,
+        )
+        assert "\\*deal\\*" in message
+
+
+class TestEmailDailySummary:
+    """Tests for the optional daily Claude email summary.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_summarizes_period_emails(self) -> None:
+        """summarize_email_entries calls Claude once over all entries."""
+        from aios.services.briefing import summarize_email_entries
+
+        claude = AsyncMock()
+        claude.asummarize_batch = AsyncMock(return_value="Two invoices and a newsletter.")
+        entries = [
+            EmailEntry(sender="a@x.com", subject="Invoice 1", snippet="due soon"),
+            EmailEntry(sender="b@x.com", subject="News", snippet="weekly digest"),
+        ]
+
+        summary = await summarize_email_entries(claude, entries)
+
+        assert summary == "Two invoices and a newsletter."
+        claude.asummarize_batch.assert_awaited_once_with(
+            [
+                {"sender": "a@x.com", "subject": "Invoice 1", "body": "due soon"},
+                {"sender": "b@x.com", "subject": "News", "body": "weekly digest"},
+            ],
+            max_per_summary=2,
+        )
+
+    @pytest.mark.anyio
+    async def test_no_entries_returns_empty(self) -> None:
+        """No emails -> no Claude call, empty summary."""
+        from aios.services.briefing import summarize_email_entries
+
+        claude = AsyncMock()
+        summary = await summarize_email_entries(claude, [])
+
+        assert summary == ""
+        claude.asummarize_batch.assert_not_called()

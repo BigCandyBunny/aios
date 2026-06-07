@@ -31,7 +31,16 @@ def send_daily_briefing(self: object) -> dict[str, object]:
     from aios.config import Settings
     from aios.database import create_engine, create_session_factory
     from aios.models.briefing import Briefing
-    from aios.services.briefing import _compute_briefing_period, generate_briefing
+    from aios.services.briefing import (
+        _compute_briefing_period,
+        escape_telegram_markdown,
+        generate_briefing,
+        get_recent_email_activity,
+        summarize_email_entries,
+        truncate_for_telegram,
+    )
+    from aios.services.claude import ClaudeService
+    from aios.services.model_router import ModelRouter
     from aios.worker.tasks.notify import send_telegram
 
     settings = Settings()  # type: ignore[call-arg]
@@ -68,6 +77,23 @@ def send_daily_briefing(self: object) -> dict[str, object]:
             await session.commit()
             briefing_id = briefing.id
             body_text = briefing.body_text
+
+            email_stats = await get_recent_email_activity(session, period_start)
+
+        email_summary = ""
+        if email_stats.entries:
+            try:
+                router = ModelRouter.from_settings(settings)
+                claude = ClaudeService(api_key=settings.anthropic_api_key, router=router)
+                email_summary = await summarize_email_entries(claude, email_stats.entries)
+            except Exception:
+                logger.exception("Failed to generate daily email summary")
+
+        if email_summary:
+            body_text = (
+                f"*Email summary*\n{escape_telegram_markdown(email_summary)}\n\n{body_text}"
+            )
+            body_text = truncate_for_telegram(body_text)
 
         logger.info("Generated daily briefing id=%d", briefing_id)
 
