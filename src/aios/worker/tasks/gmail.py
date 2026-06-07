@@ -1,4 +1,10 @@
-"""Celery task for Gmail fetch and summarize workflow.
+"""Celery task for Gmail ingestion.
+
+Fetches unread Gmail and records newly-seen messages in processed_emails.
+Notification is intentionally NOT sent here — email is surfaced once per day
+by the daily briefing (aios.worker.tasks.briefing). This task runs every
+GMAIL_CHECK_INTERVAL_SECONDS purely to capture mail (with de-dup) before the
+user reads or archives it.
 
 Author: Leif Naess
 """
@@ -11,21 +17,25 @@ from celery import shared_task
 logger = logging.getLogger(__name__)
 
 
-@shared_task(name="aios.worker.tasks.gmail.check_gmail", bind=True, max_retries=3)
+@shared_task(
+    name="aios.worker.tasks.gmail.check_gmail",
+    bind=True,
+    autoretry_for=(Exception,),
+    max_retries=3,
+    retry_backoff=True,
+)
 def check_gmail(self: object) -> dict[str, object]:
-    """Fetch unread Gmail, summarize with Claude, notify via Telegram.
+    """Fetch unread Gmail and record new messages for the daily briefing.
 
-    This task is triggered by Celery Beat on a schedule. It runs the
-    GmailSummaryWorkflow synchronously (Celery tasks are sync by default).
+    Triggered by Celery Beat. Idempotent via processed_emails de-dup — the
+    same unread email seen across many cycles is recorded only once.
 
     Author: Leif Naess
     """
     from aios.config import Settings
-    from aios.services.claude import ClaudeService
+    from aios.database import create_engine, create_session_factory
+    from aios.services.email_ingest import ingest_unread_emails
     from aios.services.gmail import GmailService
-    from aios.services.telegram import TelegramService
-    from aios.workflows.engine import WorkflowEngine
-    from aios.workflows.gmail_workflow import GmailSummaryWorkflow
 
     settings = Settings()  # type: ignore[call-arg]
 
@@ -34,39 +44,18 @@ def check_gmail(self: object) -> dict[str, object]:
         token_path=settings.google_token_path,
         encryption_key=settings.token_encryption_key,
     )
-    from aios.services.model_router import ModelRouter
 
-    router = ModelRouter.from_settings(settings)
-    claude = ClaudeService(api_key=settings.anthropic_api_key, router=router)
-    telegram = TelegramService(
-        bot_token=settings.telegram_bot_token,
-        allowed_user_ids=settings.allowed_user_ids,
-    )
+    async def _run() -> int:
+        engine = create_engine(settings.database_url)
+        session_factory = create_session_factory(engine)
+        try:
+            async with session_factory() as session:
+                new_emails = await ingest_unread_emails(session, gmail)
+            return len(new_emails)
+        finally:
+            await engine.dispose()
 
-    workflow = GmailSummaryWorkflow(
-        gmail_service=gmail,
-        claude_service=claude,
-        telegram_service=telegram,
-    )
+    new_count = asyncio.run(_run())
 
-    engine = WorkflowEngine()
-    chat_id = settings.telegram_allowed_user_ids.split(",")[0].strip()
-
-    if not chat_id:
-        logger.error("No TELEGRAM_ALLOWED_USER_IDS configured — cannot send notification")
-        return {"success": False, "error": "no chat_id configured"}
-
-    result = asyncio.run(engine.run(workflow, initial_context={"chat_id": int(chat_id)}))
-
-    logger.info(
-        "Gmail workflow completed: success=%s elapsed=%.2fs",
-        result.success,
-        result.elapsed_seconds,
-    )
-
-    return {
-        "success": result.success,
-        "error": result.error,
-        "email_count": len(result.context.get("emails", [])),
-        "notification_sent": result.context.get("notification_sent", False),
-    }
+    logger.info("Gmail check complete: %d new emails recorded", new_count)
+    return {"success": True, "new_emails": new_count}

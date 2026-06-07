@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aios.models.email_tracker import ProcessedEmail
-from aios.services.gmail import EmailMessage
+from aios.services.gmail import EmailMessage, GmailService
 
 logger = logging.getLogger(__name__)
 
@@ -59,3 +59,22 @@ async def record_new_emails(
         len(existing),
     )
     return new_emails
+
+
+async def ingest_unread_emails(
+    session: AsyncSession, gmail: GmailService, max_results: int = 10
+) -> list[EmailMessage]:
+    """Fetch unread Gmail and record any not seen before.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        gmail: Gmail client.
+        max_results: Max unread messages to fetch per cycle.
+
+    Returns:
+        The newly-recorded emails (empty if nothing new).
+    """
+    emails = gmail.fetch_unread(max_results=max_results)
+    return await record_new_emails(session, emails)

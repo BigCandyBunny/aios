@@ -3,6 +3,8 @@
 Author: Leif Naess
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,3 +88,26 @@ class TestRecordNewEmails:
         ).scalar_one()
         assert len(row.subject) == 500
         assert len(row.sender) == 255
+
+
+class TestIngestUnreadEmails:
+    """Tests for the fetch+record seam used by the Celery task.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_fetches_then_records_only_new(self, session: AsyncSession) -> None:
+        """ingest_unread_emails fetches via Gmail and records new ones."""
+        from aios.services.email_ingest import ingest_unread_emails
+
+        session.add(ProcessedEmail(gmail_message_id="a", subject="old"))
+        await session.commit()
+
+        gmail = MagicMock()
+        gmail.fetch_unread.return_value = [_email("a"), _email("b"), _email("c")]
+
+        new = await ingest_unread_emails(session, gmail, max_results=10)
+
+        gmail.fetch_unread.assert_called_once_with(max_results=10)
+        assert {e.message_id for e in new} == {"b", "c"}
