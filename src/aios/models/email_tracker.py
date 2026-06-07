@@ -5,7 +5,7 @@ Author: Leif Naess
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, func
+from sqlalchemy import DateTime, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from aios.models import Base
@@ -27,6 +27,8 @@ class ProcessedEmail(Base):
         String(255), nullable=False, unique=True, index=True
     )
     subject: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sender: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
     processed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

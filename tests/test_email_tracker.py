@@ -72,3 +72,45 @@ class TestProcessedEmail:
         await session.commit()
 
         assert "msg_repr_test" in repr(record)
+
+
+class TestProcessedEmailSenderSnippet:
+    """Tests for the sender and snippet columns on ProcessedEmail.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_persists_sender_and_snippet(self, session: AsyncSession) -> None:
+        """ProcessedEmail stores sender and snippet alongside subject."""
+        row = ProcessedEmail(
+            gmail_message_id="m1",
+            subject="Hello",
+            sender="alice@example.com",
+            snippet="This is the start of the email body...",
+        )
+        session.add(row)
+        await session.commit()
+
+        loaded = (
+            await session.execute(
+                select(ProcessedEmail).where(ProcessedEmail.gmail_message_id == "m1")
+            )
+        ).scalar_one()
+        assert loaded.sender == "alice@example.com"
+        assert loaded.snippet == "This is the start of the email body..."
+
+    @pytest.mark.anyio
+    async def test_sender_and_snippet_default_null(self, session: AsyncSession) -> None:
+        """Both new columns are nullable so legacy-shaped rows stay valid."""
+        row = ProcessedEmail(gmail_message_id="m2", subject="No extras")
+        session.add(row)
+        await session.commit()
+
+        loaded = (
+            await session.execute(
+                select(ProcessedEmail).where(ProcessedEmail.gmail_message_id == "m2")
+            )
+        ).scalar_one()
+        assert loaded.sender is None
+        assert loaded.snippet is None
