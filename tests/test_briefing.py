@@ -18,6 +18,7 @@ from aios.models.event import Event
 from aios.models.message import Message, MessageRole
 from aios.services.briefing import (
     ArticleStats,
+    EmailEntry,
     EmailStats,
     _compute_briefing_period,
     escape_telegram_markdown,
@@ -360,3 +361,89 @@ class TestGenerateBriefing:
 
         assert isinstance(briefing, Briefing)
         assert briefing.emails_processed == 0  # degraded to default
+
+
+class TestEmailEntriesInActivity:
+    """Tests that get_recent_email_activity returns structured entries.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_entries_with_sender_and_snippet(self, session: AsyncSession) -> None:
+        """Entries carry sender, subject, and snippet, newest first."""
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=24)
+        session.add(
+            ProcessedEmail(
+                gmail_message_id="m1",
+                subject="Invoice",
+                sender="billing@vendor.com",
+                snippet="Your invoice is ready",
+                processed_at=now - timedelta(hours=1),
+            )
+        )
+        await session.commit()
+
+        stats = await get_recent_email_activity(session, since)
+
+        assert stats.count == 1
+        assert len(stats.entries) == 1
+        entry = stats.entries[0]
+        assert entry.sender == "billing@vendor.com"
+        assert "Invoice" in entry.subject
+        assert entry.snippet == "Your invoice is ready"
+
+    @pytest.mark.anyio
+    async def test_entries_limited_to_ten(self, session: AsyncSession) -> None:
+        """At most 10 entries are returned even if more exist."""
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=24)
+        for i in range(12):
+            session.add(
+                ProcessedEmail(
+                    gmail_message_id=f"m{i}",
+                    subject=f"Subject {i}",
+                    sender=f"s{i}@x.com",
+                    snippet=f"snip {i}",
+                    processed_at=now - timedelta(minutes=i),
+                )
+            )
+        await session.commit()
+
+        stats = await get_recent_email_activity(session, since)
+
+        assert stats.count == 12
+        assert len(stats.entries) == 10
+        assert stats.entries[0].subject == "Subject 0"
+
+
+class TestEmailEntriesInMessage:
+    """Tests that the formatted briefing renders email entries.
+
+    Author: Leif Naess
+    """
+
+    def test_renders_sender_and_subject(self) -> None:
+        """Formatted message lists each email's sender and subject."""
+        now = datetime.now(UTC)
+        message = format_briefing_message(
+            article_stats=ArticleStats(),
+            email_stats=EmailStats(
+                count=1,
+                entries=[
+                    EmailEntry(
+                        sender="billing@vendor.com",
+                        subject="Invoice ready",
+                        snippet="Your invoice is ready",
+                    )
+                ],
+            ),
+            chat_count=0,
+            event_counts={},
+            period_start=now - timedelta(days=1),
+            period_end=now,
+        )
+
+        assert "billing@vendor.com" in message
+        assert "Invoice ready" in message

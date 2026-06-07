@@ -40,6 +40,18 @@ class ArticleStats:
 
 
 @dataclass
+class EmailEntry:
+    """A single email recorded in the reporting period.
+
+    Author: Leif Naess
+    """
+
+    sender: str
+    subject: str
+    snippet: str
+
+
+@dataclass
 class EmailStats:
     """Email processing statistics for a time period.
 
@@ -48,6 +60,7 @@ class EmailStats:
 
     count: int = 0
     subjects: list[str] = field(default_factory=list)
+    entries: list[EmailEntry] = field(default_factory=list)
 
 
 def escape_telegram_markdown(text: str) -> str:
@@ -129,21 +142,34 @@ async def get_recent_email_activity(session: AsyncSession, since: datetime) -> E
         since: Start of the reporting period.
 
     Returns:
-        EmailStats with count and up to 5 recent subjects.
+        EmailStats with count, up to 10 recent entries (sender/subject/snippet),
+        and up to 5 recent subjects (legacy, derived from entries).
     """
     count_stmt = select(func.count(ProcessedEmail.id)).where(ProcessedEmail.processed_at >= since)
     count = (await session.execute(count_stmt)).scalar_one()
 
-    subjects_stmt = (
-        select(ProcessedEmail.subject)
+    entries_stmt = (
+        select(
+            ProcessedEmail.sender,
+            ProcessedEmail.subject,
+            ProcessedEmail.snippet,
+        )
         .where(ProcessedEmail.processed_at >= since)
         .order_by(ProcessedEmail.processed_at.desc())
-        .limit(5)
+        .limit(10)
     )
-    result = await session.execute(subjects_stmt)
-    subjects = [escape_telegram_markdown(row[0][:100]) for row in result.all() if row[0]]
+    rows = (await session.execute(entries_stmt)).all()
+    entries = [
+        EmailEntry(
+            sender=escape_telegram_markdown((sender or "unknown")[:100]),
+            subject=escape_telegram_markdown((subject or "(no subject)")[:100]),
+            snippet=escape_telegram_markdown((snippet or "")[:140]),
+        )
+        for sender, subject, snippet in rows
+    ]
+    subjects = [e.subject for e in entries[:5]]
 
-    return EmailStats(count=count, subjects=subjects)
+    return EmailStats(count=count, subjects=subjects, entries=entries)
 
 
 async def get_recent_chat_activity(session: AsyncSession, since: datetime) -> int:
@@ -239,8 +265,14 @@ def format_briefing_message(
         # Emails
         lines.append("*Emails*")
         lines.append(f"  Processed: {email_stats.count}")
-        for subject in email_stats.subjects:
-            lines.append(f"  - {subject}")
+        if email_stats.entries:
+            for entry in email_stats.entries:
+                lines.append(f"  - *{entry.subject}* — {entry.sender}")
+                if entry.snippet:
+                    lines.append(f"    {entry.snippet}")
+        else:
+            for subject in email_stats.subjects:
+                lines.append(f"  - {subject}")
         lines.append("")
 
         # Chat
