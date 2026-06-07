@@ -126,13 +126,8 @@ def _compute_briefing_period(reference_hour: int = 7) -> tuple[datetime, datetim
         Tuple of (period_start, period_end) as UTC datetimes.
     """
     now = datetime.now(UTC)
-    today_anchor = now.replace(hour=reference_hour, minute=0, second=0, microsecond=0)
-    if now < today_anchor:
-        period_end = today_anchor
-        period_start = today_anchor - timedelta(days=1)
-    else:
-        period_end = today_anchor
-        period_start = today_anchor - timedelta(days=1)
+    period_end = now.replace(hour=reference_hour, minute=0, second=0, microsecond=0)
+    period_start = period_end - timedelta(days=1)
     return period_start, period_end
 
 
@@ -329,7 +324,7 @@ def format_briefing_message(
     return truncate_for_telegram(message)
 
 
-async def generate_briefing(session: AsyncSession) -> Briefing:
+async def generate_briefing(session: AsyncSession, reference_hour: int = 7) -> Briefing:
     """Generate a daily briefing from all data sources.
 
     Each data source is queried independently with fault tolerance —
@@ -340,11 +335,13 @@ async def generate_briefing(session: AsyncSession) -> Briefing:
 
     Args:
         session: Async database session.
+        reference_hour: Hour of day, UTC, that anchors the 24h reporting window —
+            pass ``settings.daily_briefing_hour``.
 
     Returns:
         A Briefing instance (not yet committed).
     """
-    period_start, period_end = _compute_briefing_period()
+    period_start, period_end = _compute_briefing_period(reference_hour)
 
     # Gather data — each source independently fault-tolerant
     try:

@@ -335,6 +335,13 @@ class TestComputeBriefingPeriod:
         assert end.hour == 7
         assert end.minute == 0
 
+    def test_anchor_honors_reference_hour(self) -> None:
+        """The period window anchors to the supplied reference hour."""
+        start, end = _compute_briefing_period(reference_hour=9)
+        assert end.hour == 9
+        assert start.hour == 9
+        assert (end - start) == timedelta(days=1)
+
 
 class TestGenerateBriefing:
     """Tests for the briefing orchestrator.

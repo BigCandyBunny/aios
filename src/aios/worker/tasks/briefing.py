@@ -48,7 +48,7 @@ def send_daily_briefing(self: object) -> dict[str, object]:
     session_factory = create_session_factory(engine)
 
     async def _run() -> dict[str, object]:
-        period_start, _ = _compute_briefing_period()
+        period_start, _ = _compute_briefing_period(settings.daily_briefing_hour)
 
         # Idempotency: check for existing briefing with same period
         async with session_factory() as session:
@@ -72,7 +72,9 @@ def send_daily_briefing(self: object) -> dict[str, object]:
 
         # Generate and persist the briefing
         async with session_factory() as session:
-            briefing = await generate_briefing(session)
+            briefing = await generate_briefing(
+                session, reference_hour=settings.daily_briefing_hour
+            )
             session.add(briefing)
             await session.commit()
             briefing_id = briefing.id
