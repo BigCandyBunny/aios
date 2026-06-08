@@ -48,6 +48,7 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
             "aios.worker.tasks.notify",
             "aios.worker.tasks.google_drive",
             "aios.worker.tasks.homelab",
+            "aios.worker.tasks.twitter",
         ],
     )
 

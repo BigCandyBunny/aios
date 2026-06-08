@@ -1,0 +1,155 @@
+"""Tests for the official X API bookmark provider.
+
+Covers the pure response parser, the ``since_id`` early-stop / pagination
+loop, and the encrypted token roundtrip. The interactive OAuth2 PKCE
+authorization and the raw HTTP GET are infra glue and are exercised via
+mocks, not live calls.
+
+Author: Leif Naess
+"""
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aios.services.x_provider import XApiProvider
+
+
+def _provider(tmp_path, encryption_key: str = "") -> XApiProvider:
+    return XApiProvider(
+        client_id="cid",
+        client_secret="csecret",
+        token_path=str(tmp_path / "twitter_token.json"),
+        user_id="42",
+        encryption_key=encryption_key,
+    )
+
+
+def _page(ids: list[str], next_token: str | None = None) -> dict:
+    """Build a minimal bookmarks API page for the given tweet ids."""
+    payload: dict = {
+        "data": [
+            {
+                "id": tid,
+                "text": f"tweet {tid}",
+                "author_id": "u1",
+                "created_at": "2026-06-01T12:00:00.000Z",
+                "attachments": {"media_keys": ["m1"]},
+            }
+            for tid in ids
+        ],
+        "includes": {
+            "users": [{"id": "u1", "username": "alice"}],
+            "media": [{"media_key": "m1", "type": "photo", "url": "https://pbs/x.jpg"}],
+        },
+        "meta": {},
+    }
+    if next_token:
+        payload["meta"]["next_token"] = next_token
+    return payload
+
+
+class TestParseBookmarks:
+    """The pure payload -> Bookmark mapping.
+
+    Author: Leif Naess
+    """
+
+    def test_maps_all_fields(self, tmp_path) -> None:
+        """Author handle, url, created_at and media URLs are resolved."""
+        [bm] = XApiProvider._parse_bookmarks(_page(["100"]))
+
+        assert bm.id == "100"
+        assert bm.text == "tweet 100"
+        assert bm.author_handle == "@alice"
+        assert bm.url == "https://x.com/alice/status/100"
+        assert bm.created_at == datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        assert bm.media_urls == ["https://pbs/x.jpg"]
+
+    def test_tolerates_missing_author_and_media(self, tmp_path) -> None:
+        """A tweet with no resolvable author/media still parses."""
+        payload = {
+            "data": [{"id": "7", "text": "bare", "author_id": "ghost"}],
+            "includes": {},
+            "meta": {},
+        }
+        [bm] = XApiProvider._parse_bookmarks(payload)
+
+        assert bm.author_handle is None
+        assert bm.media_urls == []
+        assert bm.url.endswith("/status/7")
+
+
+class TestFetchBookmarks:
+    """The pagination + since_id early-stop loop.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_paginates_until_no_next_token(self, tmp_path) -> None:
+        """All pages are collected until meta has no next_token."""
+        provider = _provider(tmp_path)
+        provider._ensure_access_token = AsyncMock(return_value="tok")  # type: ignore[method-assign]
+        provider._fetch_page = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_page(["3", "2"], next_token="p2"), _page(["1"])]
+        )
+
+        result = await provider.fetch_bookmarks()
+
+        assert [b.id for b in result] == ["3", "2", "1"]
+        assert provider._fetch_page.await_count == 2
+
+    @pytest.mark.anyio
+    async def test_limit_caps_results_and_stops_paging(self, tmp_path) -> None:
+        """A limit halts collection (and further pages) once reached."""
+        provider = _provider(tmp_path)
+        provider._ensure_access_token = AsyncMock(return_value="tok")  # type: ignore[method-assign]
+        provider._fetch_page = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_page(["5", "4", "3"], next_token="p2"), _page(["2", "1"])]
+        )
+
+        result = await provider.fetch_bookmarks(limit=2)
+
+        assert [b.id for b in result] == ["5", "4"]
+        assert provider._fetch_page.await_count == 1  # second page never fetched
+
+    @pytest.mark.anyio
+    async def test_stops_at_since_id(self, tmp_path) -> None:
+        """Collection halts as soon as a known tweet id is seen."""
+        provider = _provider(tmp_path)
+        provider._ensure_access_token = AsyncMock(return_value="tok")  # type: ignore[method-assign]
+        provider._fetch_page = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_page(["5", "4", "3"], next_token="p2"), _page(["2", "1"])]
+        )
+
+        result = await provider.fetch_bookmarks(since_id="3")
+
+        assert [b.id for b in result] == ["5", "4"]
+        # second page must never be requested once since_id is hit on page 1
+        assert provider._fetch_page.await_count == 1
+
+
+class TestTokenStorage:
+    """Encrypted token persistence roundtrip.
+
+    Author: Leif Naess
+    """
+
+    def test_encrypted_roundtrip(self, tmp_path) -> None:
+        """A token saved with a key is recovered by load."""
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key().decode()
+        provider = _provider(tmp_path, encryption_key=key)
+        token = {"access_token": "a", "refresh_token": "r", "expires_at": 123.0}
+
+        provider._save_token(token)
+        loaded = provider._load_token()
+
+        assert loaded == token
+
+    def test_load_returns_none_when_absent(self, tmp_path) -> None:
+        """Missing token file yields None (triggers first-time authorize)."""
+        assert _provider(tmp_path)._load_token() is None
