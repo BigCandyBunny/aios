@@ -8,8 +8,9 @@ from, and harmless to, hand-curated documents.
 
 The page shape mirrors the Inbox schema (``Name`` title, ``URL``, ``Date``,
 ``Tags``) so the existing read-only ``NotionSyncService`` ingests bookmarks
-into the article pipeline exactly like any other Inbox entry. Media URLs are
-written as plain text in the body (no image embeds).
+into the article pipeline exactly like any other Inbox entry. Photos are
+embedded as image blocks; non-photo media (video/gif previews) are written as
+plain-text links in the body.
 
 Author: Leif Naess
 """
@@ -48,6 +49,15 @@ def _paragraph(text: str) -> dict:
                 for chunk in _chunk(text, _RICH_TEXT_MAX)
             ]
         },
+    }
+
+
+def _image_block(url: str) -> dict:
+    """Build a Notion external-image block for an embeddable photo URL."""
+    return {
+        "object": "block",
+        "type": "image",
+        "image": {"type": "external", "external": {"url": url}},
     }
 
 
@@ -92,6 +102,7 @@ class NotionWriter:
             properties["Date"] = {"date": {"start": bookmark.created_at.isoformat()}}
 
         children: list[dict] = [_paragraph(bookmark.text or "")]
+        children.extend(_image_block(url) for url in bookmark.image_urls)
         if bookmark.media_urls:
             children.append(_paragraph("Media:\n" + "\n".join(bookmark.media_urls)))
 

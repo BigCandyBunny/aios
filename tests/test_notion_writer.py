@@ -58,17 +58,34 @@ class TestCreatePage:
 
     @pytest.mark.anyio
     async def test_media_urls_rendered_as_text_in_body(self) -> None:
-        """Media URLs appear as plain text in the page body, not embeds."""
+        """Non-photo media (video/gif) appears as plain text, not an embed."""
         writer = _writer()
         writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
 
-        await writer.create_page(_bm(media_urls=["https://pbs.twimg.com/a.jpg"]))
+        await writer.create_page(_bm(media_urls=["https://pbs.twimg.com/v_thumb.jpg"]))
 
         body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
         rendered = _all_block_text(body["children"])
-        assert "https://pbs.twimg.com/a.jpg" in rendered
-        # no image blocks — media is text only
+        assert "https://pbs.twimg.com/v_thumb.jpg" in rendered
+        # no image blocks — these are text-only media links
         assert all(block.get("type") != "image" for block in body["children"])
+
+    @pytest.mark.anyio
+    async def test_image_urls_rendered_as_image_blocks(self) -> None:
+        """Photos become Notion external-image blocks, not text."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
+
+        await writer.create_page(
+            _bm(media_urls=[], image_urls=["https://pbs.twimg.com/p.png"])
+        )
+
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        image_blocks = [b for b in body["children"] if b.get("type") == "image"]
+        assert len(image_blocks) == 1
+        assert image_blocks[0]["image"]["external"]["url"] == "https://pbs.twimg.com/p.png"
+        # the photo URL is NOT also dumped as text
+        assert "https://pbs.twimg.com/p.png" not in _all_block_text(body["children"])
 
     @pytest.mark.anyio
     async def test_omits_date_when_created_at_missing(self) -> None:

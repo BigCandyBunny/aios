@@ -57,7 +57,7 @@ class TestParseBookmarks:
     """
 
     def test_maps_all_fields(self, tmp_path) -> None:
-        """Author handle, url, created_at and media URLs are resolved."""
+        """Author handle, url, created_at and a photo are resolved."""
         [bm] = XApiProvider._parse_bookmarks(_page(["100"]))
 
         assert bm.id == "100"
@@ -65,7 +65,9 @@ class TestParseBookmarks:
         assert bm.author_handle == "@alice"
         assert bm.url == "https://x.com/alice/status/100"
         assert bm.created_at == datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-        assert bm.media_urls == ["https://pbs/x.jpg"]
+        # a photo is an embeddable image, not a text-only media link
+        assert bm.image_urls == ["https://pbs/x.jpg"]
+        assert bm.media_urls == []
 
     def test_tolerates_missing_author_and_media(self, tmp_path) -> None:
         """A tweet with no resolvable author/media still parses."""
@@ -77,8 +79,56 @@ class TestParseBookmarks:
         [bm] = XApiProvider._parse_bookmarks(payload)
 
         assert bm.author_handle is None
+        assert bm.image_urls == []
         assert bm.media_urls == []
         assert bm.url.endswith("/status/7")
+
+    def test_prefers_note_tweet_full_text(self, tmp_path) -> None:
+        """A long-form tweet uses note_tweet.text, not the truncated text."""
+        payload = {
+            "data": [
+                {
+                    "id": "9",
+                    "text": "truncated body that ends in an ellipsis… https://t.co/x",
+                    "author_id": "u1",
+                    "note_tweet": {"text": "the full untruncated long-form body"},
+                }
+            ],
+            "includes": {"users": [{"id": "u1", "username": "alice"}]},
+            "meta": {},
+        }
+        [bm] = XApiProvider._parse_bookmarks(payload)
+
+        assert bm.text == "the full untruncated long-form body"
+
+    def test_photos_embed_videos_stay_text(self, tmp_path) -> None:
+        """Photos -> image_urls (embed); video/gif -> media_urls (text link)."""
+        payload = {
+            "data": [
+                {
+                    "id": "5",
+                    "text": "mixed media",
+                    "author_id": "u1",
+                    "attachments": {"media_keys": ["pic", "vid"]},
+                }
+            ],
+            "includes": {
+                "users": [{"id": "u1", "username": "alice"}],
+                "media": [
+                    {"media_key": "pic", "type": "photo", "url": "https://pbs/p.png"},
+                    {
+                        "media_key": "vid",
+                        "type": "video",
+                        "preview_image_url": "https://pbs/v_thumb.jpg",
+                    },
+                ],
+            },
+            "meta": {},
+        }
+        [bm] = XApiProvider._parse_bookmarks(payload)
+
+        assert bm.image_urls == ["https://pbs/p.png"]
+        assert bm.media_urls == ["https://pbs/v_thumb.jpg"]
 
 
 class TestFetchBookmarks:

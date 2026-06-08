@@ -21,11 +21,12 @@ class Bookmark:
 
     Attributes:
         id: Tweet id (stable, used for de-duplication).
-        text: Full tweet text.
+        text: Full tweet text (the long-form ``note_tweet`` body when present).
         author_handle: Author screen name (e.g. ``@user``), if known.
         url: Permalink to the tweet.
         created_at: When the tweet was posted, if known.
-        media_urls: Media URLs attached to the tweet (stored as text).
+        image_urls: Photo URLs to embed as images in the rendered page.
+        media_urls: Non-photo media (video/gif previews) shown as text links.
     """
 
     id: str
@@ -33,6 +34,7 @@ class Bookmark:
     url: str
     author_handle: str | None = None
     created_at: datetime | None = None
+    image_urls: list[str] = field(default_factory=list)
     media_urls: list[str] = field(default_factory=list)
 
 

@@ -35,6 +35,16 @@ _MAX_PAGES = 50
 _PAGE_SIZE = 100
 _REFRESH_SKEW_SECONDS = 60  # refresh slightly before expiry
 
+# Only URLs ending in a real image extension are embedded as Notion image
+# blocks; anything else degrades to a text link (a non-image URL would make
+# Notion reject the whole page, wedging the at-least-once retry loop).
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+def _is_image_url(url: str) -> bool:
+    """True if ``url`` points at an embeddable image (by extension)."""
+    return url.split("?")[0].lower().endswith(_IMAGE_EXTENSIONS)
+
 
 def _encrypt_token(token_data: dict, encryption_key: str) -> bytes:
     """Encrypt token JSON with Fernet."""
@@ -105,21 +115,32 @@ class XApiProvider:
             username = author["username"] if author else "i"
             url = f"https://x.com/{username}/status/{tweet['id']}"
 
+            # note_tweet carries the full body of long-form tweets; the plain
+            # `text` field is truncated (~280 chars) for those.
+            text = tweet.get("note_tweet", {}).get("text") or tweet.get("text", "")
+
+            image_urls: list[str] = []
             media_urls: list[str] = []
             for key in tweet.get("attachments", {}).get("media_keys", []):
                 item = media.get(key)
-                if item:
-                    src = item.get("url") or item.get("preview_image_url")
-                    if src:
-                        media_urls.append(src)
+                if not item:
+                    continue
+                src = item.get("url") or item.get("preview_image_url")
+                if not src:
+                    continue
+                if item.get("type") == "photo" and _is_image_url(src):
+                    image_urls.append(src)
+                else:
+                    media_urls.append(src)  # video/gif -> text link
 
             out.append(
                 Bookmark(
                     id=tweet["id"],
-                    text=tweet.get("text", ""),
+                    text=text,
                     url=url,
                     author_handle=handle,
                     created_at=_parse_dt(tweet.get("created_at")),
+                    image_urls=image_urls,
                     media_urls=media_urls,
                 )
             )
@@ -180,10 +201,10 @@ class XApiProvider:
             )
         params: dict[str, str | int] = {
             "max_results": _PAGE_SIZE,
-            "tweet.fields": "created_at,author_id,attachments",
+            "tweet.fields": "created_at,author_id,attachments,note_tweet",
             "expansions": "author_id,attachments.media_keys",
             "user.fields": "username",
-            "media.fields": "url,preview_image_url",
+            "media.fields": "type,url,preview_image_url",
         }
         if pagination_token:
             params["pagination_token"] = pagination_token
