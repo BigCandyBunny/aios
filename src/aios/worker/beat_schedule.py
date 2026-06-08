@@ -79,6 +79,10 @@ def get_beat_schedule() -> dict[str, Any]:
             "task": "aios.worker.tasks.notion.sync_notion_pages",
             "schedule": float(_env_int("SCHEDULE_NOTION_SYNC", 21600)),
         },
+        "twitter-bookmarks-sync": {
+            "task": "aios.worker.tasks.twitter.sync_bookmarks",
+            "schedule": float(_env_int("SCHEDULE_TWITTER_BOOKMARKS", 3600)),
+        },
         "daily-briefing": {
             "task": "aios.worker.tasks.briefing.send_daily_briefing",
             "schedule": crontab(

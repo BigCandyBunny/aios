@@ -1,0 +1,106 @@
+"""Tests for the create-only Notion Inbox writer.
+
+Author: Leif Naess
+"""
+
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aios.services.notion_writer import NotionWriter
+from aios.services.twitter import Bookmark
+
+
+def _bm(**overrides: object) -> Bookmark:
+    """Build a Bookmark, overriding selected fields."""
+    base: dict[str, object] = {
+        "id": "123",
+        "text": "an interesting tweet about agents",
+        "url": "https://x.com/user/status/123",
+        "author_handle": "@user",
+        "created_at": datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+        "media_urls": ["https://pbs.twimg.com/123.jpg"],
+    }
+    base.update(overrides)
+    return Bookmark(**base)  # type: ignore[arg-type]
+
+
+def _writer() -> NotionWriter:
+    return NotionWriter(api_key="secret", database_id="db-123")
+
+
+class TestCreatePage:
+    """create_page maps a Bookmark onto the Inbox schema and returns the id.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_builds_inbox_payload_and_returns_page_id(self) -> None:
+        """Payload targets the Inbox DB with Name/URL/Date/Tags + body."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "new-page-id"})  # type: ignore[method-assign]
+
+        page_id = await writer.create_page(_bm())
+
+        assert page_id == "new-page-id"
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        assert body["parent"] == {"database_id": "db-123"}
+
+        props = body["properties"]
+        assert props["Name"]["title"][0]["text"]["content"] == (
+            "an interesting tweet about agents"
+        )
+        assert props["URL"]["url"] == "https://x.com/user/status/123"
+        assert props["Date"]["date"]["start"] == "2026-06-01T12:00:00+00:00"
+        assert props["Tags"]["multi_select"] == [{"name": "X Bookmark"}]
+
+    @pytest.mark.anyio
+    async def test_media_urls_rendered_as_text_in_body(self) -> None:
+        """Media URLs appear as plain text in the page body, not embeds."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
+
+        await writer.create_page(_bm(media_urls=["https://pbs.twimg.com/a.jpg"]))
+
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        rendered = _all_block_text(body["children"])
+        assert "https://pbs.twimg.com/a.jpg" in rendered
+        # no image blocks — media is text only
+        assert all(block.get("type") != "image" for block in body["children"])
+
+    @pytest.mark.anyio
+    async def test_omits_date_when_created_at_missing(self) -> None:
+        """A bookmark with no created_at produces no Date property."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
+
+        await writer.create_page(_bm(created_at=None))
+
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        assert "Date" not in body["properties"]
+
+    @pytest.mark.anyio
+    async def test_long_title_and_body_respect_notion_limits(self) -> None:
+        """Title <= 200 chars; each rich_text run <= 2000 chars."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
+
+        await writer.create_page(_bm(text="x" * 5000, media_urls=[]))
+
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        title = body["properties"]["Name"]["title"][0]["text"]["content"]
+        assert len(title) <= 200
+        for block in body["children"]:
+            for run in block["paragraph"]["rich_text"]:
+                assert len(run["text"]["content"]) <= 2000
+
+
+def _all_block_text(children: list[dict]) -> str:
+    """Concatenate all rich_text content across paragraph blocks."""
+    out: list[str] = []
+    for block in children:
+        for run in block.get("paragraph", {}).get("rich_text", []):
+            out.append(run["text"]["content"])
+    return "\n".join(out)

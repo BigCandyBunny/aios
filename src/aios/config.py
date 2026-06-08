@@ -100,6 +100,15 @@ class Settings(BaseSettings):
         raw = self.notion_database_ids or self.notion_database_id
         return [db_id.strip().split("?")[0] for db_id in raw.split(",") if db_id.strip()]
 
+    # X.com bookmarks -> Notion Inbox
+    twitter_provider: str = "x_api"  # "x_api" (official API) | "twikit" (fallback)
+    twitter_client_id: str = ""
+    twitter_client_secret: str = ""
+    twitter_user_id: str = ""  # numeric id; printed by the one-time authorize step
+    twitter_token_path: str = "credentials/twitter_token.json"
+    notion_inbox_database_id: str = ""  # write target for bookmark pages
+    schedule_twitter_bookmarks: int = 3600  # 1 hour
+
     # Google Drive
     google_drive_folder_id: str = ""
     google_drive_folder_ids: str = ""
