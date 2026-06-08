@@ -88,6 +88,30 @@ class TestCreatePage:
         assert "https://pbs.twimg.com/p.png" not in _all_block_text(body["children"])
 
     @pytest.mark.anyio
+    async def test_retries_without_image_embeds_on_400(self) -> None:
+        """If Notion 400s a page with image blocks, retry with photos as text."""
+        import httpx
+
+        writer = _writer()
+        request = httpx.Request("POST", "https://api.notion.com/v1/pages")
+        response = httpx.Response(400, request=request, text="invalid image url")
+        error = httpx.HTTPStatusError("400", request=request, response=response)
+        writer._post_page = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[error, {"id": "p"}]
+        )
+
+        page_id = await writer.create_page(
+            _bm(media_urls=[], image_urls=["https://pbs.twimg.com/dead.jpg"])
+        )
+
+        assert page_id == "p"
+        assert writer._post_page.await_count == 2
+        retry_body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        # second attempt has no image blocks; the photo URL survives as text
+        assert all(b.get("type") != "image" for b in retry_body["children"])
+        assert "https://pbs.twimg.com/dead.jpg" in _all_block_text(retry_body["children"])
+
+    @pytest.mark.anyio
     async def test_omits_date_when_created_at_missing(self) -> None:
         """A bookmark with no created_at produces no Date property."""
         writer = _writer()

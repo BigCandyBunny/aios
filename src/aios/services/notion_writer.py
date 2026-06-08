@@ -101,21 +101,51 @@ class NotionWriter:
         if bookmark.created_at is not None:
             properties["Date"] = {"date": {"start": bookmark.created_at.isoformat()}}
 
-        children: list[dict] = [_paragraph(bookmark.text or "")]
-        children.extend(_image_block(url) for url in bookmark.image_urls)
-        if bookmark.media_urls:
-            children.append(_paragraph("Media:\n" + "\n".join(bookmark.media_urls)))
-
         body = {
             "parent": {"database_id": self._database_id},
             "properties": properties,
-            "children": children,
+            "children": self._children(bookmark, embed_images=True),
         }
 
-        page = await self._post_page(body)
+        try:
+            page = await self._post_page(body)
+        except httpx.HTTPStatusError as exc:
+            # A photo URL Notion can't fetch 400s the whole page. Rather than
+            # wedge the sync on one bookmark, retry with the photos demoted to
+            # text links so the bookmark still lands.
+            if exc.response.status_code != 400 or not bookmark.image_urls:
+                raise
+            logger.warning(
+                "Notion rejected page for tweet %s; retrying with photos as text (%s)",
+                bookmark.id,
+                exc.response.text[:300],
+            )
+            body["children"] = self._children(bookmark, embed_images=False)
+            page = await self._post_page(body)
+
         page_id = page["id"]
         logger.info("Created Notion Inbox page %s for tweet %s", page_id, bookmark.id)
         return page_id
+
+    def _children(self, bookmark: Bookmark, embed_images: bool) -> list[dict]:
+        """Build the page body: text, then photos (embedded or as text links).
+
+        Author: Leif Naess
+
+        Args:
+            bookmark: The bookmark to render.
+            embed_images: Embed photos as image blocks when True; otherwise
+                fold them into the text "Media:" list (the 400-retry fallback).
+        """
+        children: list[dict] = [_paragraph(bookmark.text or "")]
+        if embed_images:
+            children.extend(_image_block(url) for url in bookmark.image_urls)
+            text_media = bookmark.media_urls
+        else:
+            text_media = [*bookmark.media_urls, *bookmark.image_urls]
+        if text_media:
+            children.append(_paragraph("Media:\n" + "\n".join(text_media)))
+        return children
 
     async def _post_page(self, body: dict) -> dict:
         """POST a new page to Notion. The only network call — create-only.
@@ -133,6 +163,10 @@ class NotionWriter:
         def _create() -> dict:
             with httpx.Client(timeout=30.0) as client:
                 response = client.post(url, headers=self._headers, json=body)
+                if response.is_error:
+                    logger.error(
+                        "Notion POST /pages %s: %s", response.status_code, response.text[:500]
+                    )
                 response.raise_for_status()
                 return response.json()
 
