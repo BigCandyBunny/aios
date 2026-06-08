@@ -30,12 +30,36 @@ _RATE_LIMIT_DELAY = 0.5  # seconds between requests
 
 # Notion field limits.
 _TITLE_MAX = 200  # our own cap; Notion allows 2000 but titles should stay short
-_RICH_TEXT_MAX = 2000  # Notion's hard per-run limit
+_RICH_TEXT_MAX = 2000  # Notion's hard per-run limit, measured in UTF-16 code units
 
 
 def _chunk(text: str, size: int) -> list[str]:
-    """Split ``text`` into chunks of at most ``size`` characters."""
-    return [text[i : i + size] for i in range(0, len(text), size)] or [""]
+    """Split ``text`` into chunks of at most ``size`` UTF-16 code units.
+
+    Notion measures ``rich_text`` content length in UTF-16 code units (like
+    JavaScript ``String.length``), so astral characters (e.g. emoji) count as 2
+    even though Python ``len`` counts them as 1. Splitting on Python length
+    therefore lets an emoji-heavy run exceed Notion's limit (a 2000-codepoint
+    slice can be up to 4000 units). Accumulate by UTF-16 width instead, never
+    splitting a code point.
+    """
+    if not text:
+        return [""]
+    chunks: list[str] = []
+    current: list[str] = []
+    width = 0
+    for ch in text:
+        ch_width = 2 if ord(ch) > 0xFFFF else 1
+        if width + ch_width > size:
+            chunks.append("".join(current))
+            current = [ch]
+            width = ch_width
+        else:
+            current.append(ch)
+            width += ch_width
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 def _paragraph(text: str) -> dict:

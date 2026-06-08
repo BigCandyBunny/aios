@@ -137,6 +137,23 @@ class TestCreatePage:
             for run in block["paragraph"]["rich_text"]:
                 assert len(run["text"]["content"]) <= 2000
 
+    @pytest.mark.anyio
+    async def test_runs_respect_notion_utf16_length_with_emoji(self) -> None:
+        """Notion counts length in UTF-16 units; emoji (astral) count as 2."""
+        writer = _writer()
+        writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
+
+        # 1500 astral emoji = 3000 UTF-16 units but only 1500 code points;
+        # a naive 2000-codepoint chunk would be 3000 units -> Notion 400.
+        await writer.create_page(_bm(text="😀" * 1500, media_urls=[]))
+
+        body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
+        for block in body["children"]:
+            for run in block["paragraph"]["rich_text"]:
+                content = run["text"]["content"]
+                utf16 = sum(2 if ord(c) > 0xFFFF else 1 for c in content)
+                assert utf16 <= 2000
+
 
 def _all_block_text(children: list[dict]) -> str:
     """Concatenate all rich_text content across paragraph blocks."""
