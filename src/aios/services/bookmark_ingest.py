@@ -147,14 +147,30 @@ async def ingest_bookmarks(
     unsynced = await filter_unsynced(session, fetched)
 
     written: list[Bookmark] = []
+    failures = 0
     for bookmark in reversed(unsynced):  # oldest first
-        page_id = await writer.create_page(bookmark)
-        await mark_synced(session, bookmark, page_id)
-        written.append(bookmark)
+        try:
+            page_id = await writer.create_page(bookmark)
+            await mark_synced(session, bookmark, page_id)
+            written.append(bookmark)
+        except Exception:
+            # Isolate a bad bookmark so it can't wedge the whole cycle (this job
+            # runs unattended hourly). It stays unrecorded and is retried next
+            # cycle; the rollback clears any half-applied transaction.
+            await session.rollback()
+            failures += 1
+            logger.exception(
+                "Failed to sync bookmark %s; leaving it for retry next cycle", bookmark.id
+            )
 
-    if fetched:
+    # Advance the cursor only when everything synced. A failure leaves since_id
+    # unchanged so the failed bookmark (and any newer ones) are re-fetched and
+    # retried next cycle; already-written ones dedup out via filter_unsynced.
+    if fetched and failures == 0:
         # fetched[0] is the most-recently-bookmarked item (X returns newest first).
         await set_since_id(session, fetched[0].id)
 
-    logger.info("Bookmark sync: wrote %d new bookmarks to Notion", len(written))
+    logger.info(
+        "Bookmark sync: wrote %d new bookmarks to Notion (%d failed)", len(written), failures
+    )
     return written

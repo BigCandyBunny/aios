@@ -52,6 +52,20 @@ class _FakeWriter:
         return f"page-{bookmark.id}"
 
 
+class _FlakyWriter:
+    """Writes every bookmark except one designated id, which raises."""
+
+    def __init__(self, fail_id: str) -> None:
+        self.created: list[str] = []
+        self._fail_id = fail_id
+
+    async def create_page(self, bookmark: Bookmark) -> str:
+        if bookmark.id == self._fail_id:
+            raise RuntimeError("simulated Notion 400")
+        self.created.append(bookmark.id)
+        return f"page-{bookmark.id}"
+
+
 class TestSinceIdState:
     """get/set_since_id persist incremental cursor in sync_metadata.
 
@@ -120,3 +134,24 @@ class TestIngestBookmarks:
             )
         ).scalar_one()
         assert row.notion_page_id == "page-1"
+
+    @pytest.mark.anyio
+    async def test_one_failure_isolated_and_cursor_not_advanced(
+        self, session: AsyncSession
+    ) -> None:
+        """A single failing bookmark is skipped, not wedging the rest; the
+        cursor stays put so the failed one is re-fetched and retried."""
+        provider = _FakeProvider([_bm("3"), _bm("2"), _bm("1")])  # writes 1,2,3
+        writer = _FlakyWriter(fail_id="2")
+
+        written = await ingest_bookmarks(session, provider, writer)
+
+        assert {b.id for b in written} == {"1", "3"}  # 2 failed; others still synced
+        assert writer.created == ["1", "3"]
+        # a failure leaves the cursor unadvanced -> 2 (and any newer) retried next cycle
+        assert await get_since_id(session) is None
+        rows = {
+            r.tweet_id: r.notion_page_id
+            for r in (await session.execute(select(ProcessedBookmark))).scalars().all()
+        }
+        assert rows == {"1": "page-1", "3": "page-3"}  # no row for failed "2"
