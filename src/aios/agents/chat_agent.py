@@ -128,7 +128,7 @@ def create_chat_agent(
     system_prompt = build_system_prompt(identity_dir=identity_dir, verbosity=verbosity)
 
     agent: Agent[ChatDeps, str] = Agent(
-        "anthropic:claude-sonnet-4-20250514",
+        "anthropic:claude-sonnet-4-6",
         system_prompt=system_prompt,
         deps_type=ChatDeps,
         name="aios-chat",

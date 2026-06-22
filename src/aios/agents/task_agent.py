@@ -43,7 +43,7 @@ from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
 
-TASK_AGENT_MODEL = "anthropic:claude-opus-4-20250514"
+TASK_AGENT_MODEL = "anthropic:claude-opus-4-8"
 MAX_TASK_DESCRIPTION_LENGTH = 2000
 
 TASK_SAFETY_INSTRUCTION = (
@@ -289,7 +289,7 @@ async def run_task(
 
     # Resolve model via router or default to Opus
     model_name: str | None = None
-    budget_model = "claude-opus-4-20250514"
+    budget_model = "claude-opus-4-8"
     if model_router is not None:
         model_name = model_router.get_pydantic_model_name(TaskType.TASK)
         # Extract the actual model name for budget pricing

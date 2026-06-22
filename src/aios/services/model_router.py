@@ -36,8 +36,8 @@ class TaskType(enum.StrEnum):
 CLAUDE_FALLBACKS: dict[TaskType, str] = {
     TaskType.SUMMARIZE: "claude-haiku-4-5-20251001",
     TaskType.CHAT_SIMPLE: "claude-haiku-4-5-20251001",
-    TaskType.CHAT_COMPLEX: "claude-sonnet-4-20250514",
-    TaskType.TASK: "claude-sonnet-4-20250514",
+    TaskType.CHAT_COMPLEX: "claude-sonnet-4-6",
+    TaskType.TASK: "claude-sonnet-4-6",
     TaskType.PDF_QA: "claude-haiku-4-5-20251001",
     TaskType.CONTEXT_SCAN: "claude-haiku-4-5-20251001",
 }
@@ -45,8 +45,8 @@ CLAUDE_FALLBACKS: dict[TaskType, str] = {
 # Claude model name mapping
 CLAUDE_MODEL_MAP: dict[str, str] = {
     "haiku": "claude-haiku-4-5-20251001",
-    "sonnet": "claude-sonnet-4-20250514",
-    "opus": "claude-opus-4-20250514",
+    "sonnet": "claude-sonnet-4-6",
+    "opus": "claude-opus-4-8",
 }
 
 
