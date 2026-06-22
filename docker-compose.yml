@@ -56,6 +56,8 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./credentials:/app/credentials:ro
+      - ./credentials/aios-context-deploy:/root/.ssh/id_ed25519:ro
+      - ./deploy/container.gitconfig:/root/.gitconfig:ro
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
       - ./data/context-hub:/app/data/context-hub
@@ -82,6 +84,7 @@ services:
     volumes:
       - ./credentials:/app/credentials
       - ./credentials/aios-context-deploy:/root/.ssh/id_ed25519:ro
+      - ./deploy/container.gitconfig:/root/.gitconfig:ro
       - ./identity:/app/identity:ro
       - aios_documents:/app/documents
       - ./data/context-hub:/app/data/context-hub

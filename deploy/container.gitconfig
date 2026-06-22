@@ -1,0 +1,6 @@
+# Allow git to operate on bind-mounted repos owned by the host user (uid 1000)
+# while the container process runs as root. Fixes "detected dubious ownership"
+# (exit 128) on the context-hub clones. See docker-compose.yml mounts.
+[safe]
+	directory = /app/data/context-hub
+	directory = /app/data/etl-context-hub
