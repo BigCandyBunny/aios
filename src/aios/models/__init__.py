@@ -4,10 +4,6 @@ Re-exports ``Base`` (defined in :mod:`aios.models.base` to avoid circular
 imports) and registers every concrete model class with ``Base.metadata``
 by importing the modules that define them.
 
-Homelab inspector models are registered separately — see
-:mod:`aios.homelab.models` — to keep the dependency direction one-way
-(``aios.homelab`` depends on ``aios.models``, not the reverse).
-
 Author: Leif Naess
 """
 

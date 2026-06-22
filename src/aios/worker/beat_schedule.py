@@ -6,39 +6,10 @@ See Settings in config.py for defaults.
 Author: Leif Naess
 """
 
-import logging
 import os
 from typing import Any
 
 from celery.schedules import crontab
-
-logger = logging.getLogger(__name__)
-
-
-def _parse_cron(expression: str, *, default_hour: int = 6) -> crontab:
-    """Parse a 5-field cron string into a Celery ``crontab``.
-
-    Falls back to "daily at default_hour:00" if the expression is malformed,
-    so a typo in ``HOMELAB_INSPECTOR_CRON`` doesn't crash the beat scheduler.
-
-    Author: Leif Naess
-    """
-    parts = expression.split()
-    if len(parts) != 5:
-        logger.warning(
-            "Invalid cron expression %r; falling back to %d:00 daily",
-            expression,
-            default_hour,
-        )
-        return crontab(hour=default_hour, minute=0)
-    minute, hour, day_of_month, month_of_year, day_of_week = parts
-    return crontab(
-        minute=minute,
-        hour=hour,
-        day_of_month=day_of_month,
-        month_of_year=month_of_year,
-        day_of_week=day_of_week,
-    )
 
 
 def _env_int(key: str, default: int) -> int:
@@ -93,9 +64,5 @@ def get_beat_schedule() -> dict[str, Any]:
         "google-drive-sync": {
             "task": "aios.worker.tasks.google_drive.sync_google_drive",
             "schedule": float(_env_int("SCHEDULE_GOOGLE_DRIVE_SYNC", 21600)),
-        },
-        "homelab-inspector": {
-            "task": "aios.worker.tasks.homelab.run_inspector",
-            "schedule": _parse_cron(os.environ.get("HOMELAB_INSPECTOR_CRON", "0 6 * * *")),
         },
     }
