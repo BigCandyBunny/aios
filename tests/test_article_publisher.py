@@ -11,6 +11,7 @@ from aios.models.article import Article, ArticleSource, DownloadStatus, Summariz
 from aios.services.article_publisher import (
     MAX_INDEX_ENTRIES,
     ArticlePublisher,
+    _split_alphabetical,
     generate_category_abstract,
     generate_category_index,
     generate_overview,
@@ -257,3 +258,54 @@ class TestPublishArticlesIndexScope:
             len([ln for ln in s.read_text().splitlines() if ln.startswith("- ")]) for s in shards
         )
         assert listed == count
+
+
+class TestChunkLabelsAreAscii:
+    """Shard labels become filenames, so they must stay ASCII.
+
+    ``str.isalpha()`` is true for CJK, Cyrillic and other non-Latin letters, so
+    a header starting with one used to become a shard label and produce a file
+    like ``INDEX-w-期.md``.
+
+    Author: Leif Naess
+    """
+
+    def _labels(self, headers: list[str]) -> list[str]:
+        """Split one article per header and return the resulting shard labels."""
+        articles = [
+            _make_article(id=i, header=h, url_hash=f"{i:064d}") for i, h in enumerate(headers)
+        ]
+        return [label for label, _ in _split_alphabetical(articles)]
+
+    def test_non_latin_header_does_not_leak_into_label(self) -> None:
+        """A CJK-initial header buckets under '#' instead of naming the shard."""
+        labels = self._labels(["Widgets", "期待される結果"])
+
+        for label in labels:
+            assert label.isascii(), f"non-ASCII shard label: {label!r}"
+
+    def test_every_label_is_filename_safe(self) -> None:
+        """Cyrillic, accented and symbol-initial headers all yield ASCII labels."""
+        labels = self._labels(["Апрель", "Ölandsbron", "42 Things", "Normal", "期"])
+
+        for label in labels:
+            assert label.isascii(), f"non-ASCII shard label: {label!r}"
+            assert "/" not in label
+
+    def test_accented_latin_groups_under_base_letter(self) -> None:
+        """'Ölandsbron' belongs with O, not with the symbol bucket."""
+        articles = [
+            _make_article(id=1, header="Ölandsbron", url_hash="1" * 64),
+            _make_article(id=2, header="Oslo", url_hash="2" * 64),
+        ]
+
+        chunks = _split_alphabetical(articles)
+
+        assert len(chunks) == 1
+        assert chunks[0][0] == "O"
+
+    def test_digit_initial_still_buckets_to_hash(self) -> None:
+        """Existing '#' behaviour for non-letters is unchanged."""
+        articles = [_make_article(id=1, header="42 Things", url_hash="1" * 64)]
+
+        assert _split_alphabetical(articles)[0][0] == "#"

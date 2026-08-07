@@ -9,6 +9,7 @@ Author: Leif Naess
 
 import logging
 import re
+import unicodedata
 from pathlib import Path
 
 import git
@@ -162,6 +163,29 @@ def generate_category_index(tag: str, articles: list[Article]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _ascii_bucket(char: str) -> str:
+    """Map a header's first character to an ASCII A-Z bucket, or '#'.
+
+    Bucket names become shard filenames (``INDEX-<label>.md``), so they must
+    be ASCII. ``str.isalpha()`` is not a sufficient guard: it is true for CJK,
+    Cyrillic and every other Unicode letter. Accented Latin is folded to its
+    base letter so "Ölandsbron" files under O; anything with no ASCII base
+    falls into the "#" bucket alongside digits and symbols.
+
+    Author: Leif Naess
+
+    Args:
+        char: First character of the article's header (may be empty).
+
+    Returns:
+        A single character in A-Z, or "#".
+    """
+    for candidate in unicodedata.normalize("NFKD", char.upper()):
+        if "A" <= candidate <= "Z":
+            return candidate
+    return "#"
+
+
 def _split_alphabetical(
     articles: list[Article],
 ) -> list[tuple[str, list[Article]]]:
@@ -181,9 +205,7 @@ def _split_alphabetical(
     # Group by first letter
     by_letter: dict[str, list[Article]] = {}
     for article in articles:
-        first = (article.header or article.title)[0:1].upper()
-        if not first.isalpha():
-            first = "#"
+        first = _ascii_bucket((article.header or article.title)[0:1])
         by_letter.setdefault(first, []).append(article)
 
     # Merge adjacent letters into chunks under the limit
