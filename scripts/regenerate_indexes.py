@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from pathlib import Path
 
 from sqlalchemy import select
 
@@ -31,12 +30,7 @@ from aios.config import Settings
 from aios.database import create_engine, create_session_factory
 from aios.models.article import Article
 from aios.services.article_publisher import (
-    MAX_INDEX_ENTRIES,
     ArticlePublisher,
-    _article_sort_key,
-    _split_alphabetical,
-    generate_category_index,
-    generate_sub_index,
 )
 
 
@@ -76,34 +70,21 @@ async def regenerate_all(settings: Settings, *, push: bool) -> int:
         return 0
 
     publisher._ensure_repo()  # noqa: SLF001 — script intentionally drives the publisher
-    areas_dir = Path(publisher._clone_path) / "2-areas"  # noqa: SLF001
 
     by_area: dict[str, list[Article]] = {}
     for article in articles:
         area = article.primary_tag or "innovation"
         by_area.setdefault(area, []).append(article)
 
-    rewritten = 0
-    for area, area_articles in by_area.items():
-        area_dir = areas_dir / area
-        if not area_dir.exists():
-            print(f"  skip: {area} (directory missing in hub clone)")
-            continue
+    # Same writer the publisher uses, so the two can't drift apart again.
+    area_counts = publisher.write_area_indexes(by_area)
 
-        for old_idx in area_dir.glob("INDEX-*.md"):
-            old_idx.unlink()
+    for area, count in sorted(area_counts.items()):
+        print(f"  rewrote: 2-areas/{area}/INDEX.md ({count} articles)")
+    for area in sorted(set(by_area) - set(area_counts)):
+        print(f"  skip: {area} (directory missing in hub clone)")
 
-        index_content = generate_category_index(area, area_articles)
-        (area_dir / "INDEX.md").write_text(index_content, encoding="utf-8")
-
-        if len(area_articles) > MAX_INDEX_ENTRIES:
-            sorted_articles = sorted(area_articles, key=_article_sort_key)
-            for label, chunk in _split_alphabetical(sorted_articles):
-                sub_content = generate_sub_index(area, label, chunk)
-                (area_dir / f"INDEX-{label.lower()}.md").write_text(sub_content, encoding="utf-8")
-
-        rewritten += 1
-        print(f"  rewrote: 2-areas/{area}/INDEX.md ({len(area_articles)} articles)")
+    rewritten = len(area_counts)
 
     if push:
         publisher.commit_and_push("Regenerate INDEX.md with [#N] article-id markers (slice 5)")

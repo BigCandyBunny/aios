@@ -211,6 +211,71 @@ async def get_pending_sync(session: AsyncSession, limit: int = 100) -> list[Arti
     return list(result.scalars().all())
 
 
+async def get_area_articles(session: AsyncSession, areas: set[str]) -> dict[str, list[Article]]:
+    """Fetch every hub-indexable article in the given areas, grouped by area.
+
+    The hub rewrites an area's INDEX.md wholesale on each publish, so the
+    publisher needs the area's whole membership. Only articles already synced
+    to the hub are returned -- an article with no summary card on disk must not
+    be linked from the index.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        areas: Area names (``primary_tag`` values) to fetch.
+
+    Returns:
+        Area name -> its articles. Areas with no matching rows are omitted.
+    """
+    if not areas:
+        return {}
+
+    stmt = select(Article).where(
+        Article.primary_tag.in_(areas),
+        Article.summarize_status == SummarizeStatus.COMPLETED,
+        Article.synced_to_hub == True,  # noqa: E712
+    )
+    result = await session.execute(stmt)
+
+    by_area: dict[str, list[Article]] = {}
+    for article in result.scalars().all():
+        area = article.primary_tag or "innovation"
+        by_area.setdefault(area, []).append(article)
+    return by_area
+
+
+async def build_index_articles(
+    session: AsyncSession, articles: list[Article]
+) -> dict[str, list[Article]]:
+    """Assemble the full per-area article lists for a publish run.
+
+    ``publish_articles`` rewrites each touched area's index wholesale, so it
+    needs every article in those areas: the ones already synced plus the batch
+    about to be written (which is not yet marked synced). Only areas touched by
+    the batch are returned -- untouched areas keep their existing index.
+
+    Author: Leif Naess
+
+    Args:
+        session: Async database session.
+        articles: The batch about to be published.
+
+    Returns:
+        Area name -> every article that belongs in that area's index.
+    """
+    touched = {article.primary_tag or "innovation" for article in articles}
+    by_area = await get_area_articles(session, touched)
+
+    for article in articles:
+        area = article.primary_tag or "innovation"
+        existing = by_area.setdefault(area, [])
+        if not any(other.id == article.id for other in existing):
+            existing.append(article)
+
+    return by_area
+
+
 async def update_download_result(
     session: AsyncSession,
     article_id: int,

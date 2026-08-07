@@ -54,6 +54,7 @@ from aios.models.article import SummarizeStatus
 from aios.services.article_publisher import ArticlePublisher
 from aios.services.article_recategorizer import batch_recategorize
 from aios.services.article_repository import (
+    build_index_articles,
     get_pending_summarization,
     get_pending_sync,
     get_status_counts,
@@ -317,12 +318,16 @@ async def cmd_generate(settings: Settings, args: argparse.Namespace) -> None:
         async with session_factory() as session:
             articles = await get_pending_sync(session, limit=limit)
 
-        if not articles:
-            print("No articles pending sync")
-            return
+            if not articles:
+                print("No articles pending sync")
+                return
+
+            # Indexes are rewritten wholesale -- hand over each touched area's
+            # full membership, not just this batch.
+            index_articles = await build_index_articles(session, articles)
 
         print(f"Generating summary cards for {len(articles)} articles...")
-        results = publisher.publish_articles(articles)
+        results = publisher.publish_articles(articles, index_articles)
 
         async with session_factory() as session:
             for article_id, hub_path in results:

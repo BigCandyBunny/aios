@@ -113,6 +113,7 @@ def sync_hub(self: object) -> dict[str, object]:
     from aios.database import create_engine, create_session_factory
     from aios.services.article_publisher import ArticlePublisher
     from aios.services.article_repository import (
+        build_index_articles,
         get_pending_sync,
         mark_synced,
     )
@@ -133,10 +134,14 @@ def sync_hub(self: object) -> dict[str, object]:
         async with session_factory() as session:
             articles = await get_pending_sync(session, limit=500)
 
-        if not articles:
-            return {"success": True, "synced": 0}
+            if not articles:
+                return {"success": True, "synced": 0}
 
-        results = publisher.publish_articles(articles)
+            # Indexes are rewritten wholesale -- hand over each touched area's
+            # full membership, not just this batch.
+            index_articles = await build_index_articles(session, articles)
+
+        results = publisher.publish_articles(articles, index_articles)
 
         async with session_factory() as session:
             for article_id, hub_path in results:
