@@ -150,6 +150,8 @@ async def cmd_summarize(settings: Settings, args: argparse.Namespace) -> None:
     total_fail = 0
     batch_size = args.batch_size
     limit = args.limit if args.limit > 0 else 100000
+    threshold = settings.summary_expanded_word_threshold
+    expanded_model = settings.model_route_summarize
 
     try:
         while total_success + total_fail < limit:
@@ -166,35 +168,33 @@ async def cmd_summarize(settings: Settings, args: argparse.Namespace) -> None:
                 f"(total processed so far: {total_success + total_fail})"
             )
 
-            # Build (id, title, markdown) tuples
-            batch = [(a.id, a.title, a.raw_markdown or "") for a in articles]
+            # Build (id, title, markdown, expanded) tuples -- the expanded flag
+            # is per-article, derived from word_count as in the Beat task.
+            batch = [
+                (a.id, a.title, a.raw_markdown or "", (a.word_count or 0) > threshold)
+                for a in articles
+            ]
 
             # Callback to persist each result immediately
             async def on_result(article_id: int, result: SummarizationResult) -> None:
                 async with session_factory() as sess:
-                    if result.success:
-                        await update_summarization_result(
-                            sess,
-                            article_id,
-                            header=result.header,
-                            abstract_line1=result.abstract_line1,
-                            abstract_line2=result.abstract_line2,
-                            abstract_line3=result.abstract_line3,
-                            primary_tag=result.primary_tag,
-                            summarize_status=SummarizeStatus.COMPLETED,
-                        )
-                    else:
-                        await update_summarization_result(
-                            sess,
-                            article_id,
-                            header=result.header,
-                            abstract_line1=result.abstract_line1,
-                            abstract_line2=result.abstract_line2,
-                            abstract_line3=result.abstract_line3,
-                            primary_tag=result.primary_tag,
-                            summarize_status=SummarizeStatus.FAILED,
-                            error_message=result.error,
-                        )
+                    status = (
+                        SummarizeStatus.COMPLETED if result.success else SummarizeStatus.FAILED
+                    )
+                    model_tag = expanded_model if result.summary_expanded is not None else None
+                    await update_summarization_result(
+                        sess,
+                        article_id,
+                        header=result.header,
+                        abstract_line1=result.abstract_line1,
+                        abstract_line2=result.abstract_line2,
+                        abstract_line3=result.abstract_line3,
+                        primary_tag=result.primary_tag,
+                        summarize_status=status,
+                        error_message=result.error if not result.success else None,
+                        summary_expanded=result.summary_expanded,
+                        summary_expanded_model=model_tag,
+                    )
                     await sess.commit()
 
             try:
