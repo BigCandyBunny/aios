@@ -78,33 +78,6 @@ def generate_summary_card(article: Article) -> str:
     )
 
 
-def _resolve_slug(article: Article, existing_slugs: set[str]) -> str:
-    """Generate a unique slug for an article.
-
-    Appends url_hash prefix if the base slug already exists.
-
-    Author: Leif Naess
-
-    Args:
-        article: Article to generate slug for.
-        existing_slugs: Set of slugs already in use in the same category.
-
-    Returns:
-        Unique slug string.
-    """
-    base = slugify(article.header or article.title)
-    if not base:
-        base = f"article-{article.id}"
-
-    if base not in existing_slugs:
-        existing_slugs.add(base)
-        return base
-
-    unique = f"{base}-{article.url_hash[:8]}"
-    existing_slugs.add(unique)
-    return unique
-
-
 MAX_INDEX_ENTRIES = 250
 
 
@@ -116,7 +89,7 @@ def _article_sort_key(article: Article) -> str:
     return (article.header or article.title).lower()
 
 
-def _format_index_entry(article: Article) -> str:
+def _format_index_entry(article: Article, slug: str) -> str:
     """Format a single INDEX.md entry line.
 
     The ``[#N]`` marker between the link and the abstract carries the
@@ -124,14 +97,21 @@ def _format_index_entry(article: Article) -> str:
     ``read_context`` scan into a typed ``get_article_summary(id)`` call.
 
     Author: Leif Naess
+
+    Args:
+        article: The article to link.
+        slug: Its card filename slug, from :func:`resolve_area_slugs`. Never
+            recompute this here -- the writer's collision handling would not
+            be reflected and the link would dangle.
     """
     header = article.header or article.title
-    slug = slugify(header) or f"article-{article.id}"
     type_line = article.abstract_line1 or ""
     return f"- [{header}]({slug}.md) [#{article.id}] -- {type_line}"
 
 
-def generate_category_index(tag: str, articles: list[Article]) -> str:
+def generate_category_index(
+    tag: str, articles: list[Article], slugs: dict[int, str] | None = None
+) -> str:
     """Generate a per-category INDEX.md file.
 
     For areas under MAX_INDEX_ENTRIES, returns a single index.
@@ -148,11 +128,13 @@ def generate_category_index(tag: str, articles: list[Article]) -> str:
     """
     title = tag.replace("-", " ").title()
     sorted_articles = sorted(articles, key=_article_sort_key)
+    if slugs is None:
+        slugs = resolve_area_slugs(articles)
 
     if len(sorted_articles) <= MAX_INDEX_ENTRIES:
         lines = [f"# {title} Articles ({len(sorted_articles)})\n"]
         for article in sorted_articles:
-            lines.append(_format_index_entry(article))
+            lines.append(_format_index_entry(article, slugs[article.id]))
         return "\n".join(lines) + "\n"
 
     # Split into alphabetical sub-indexes
@@ -161,6 +143,40 @@ def generate_category_index(tag: str, articles: list[Article]) -> str:
     for label, chunk in chunks:
         lines.append(f"- [{label}](INDEX-{label.lower()}.md) ({len(chunk)} articles)")
     return "\n".join(lines) + "\n"
+
+
+def resolve_area_slugs(articles: list[Article]) -> dict[int, str]:
+    """Assign every article in an area its card filename slug.
+
+    This is the single source of truth for a card's filename: the card writer
+    and the index generator both consume it, so a link can never name a file
+    that was written under a different slug. Assignment is ordered by article
+    id rather than input order, so the same area always yields the same
+    filenames -- previously the bare slug went to whichever article happened to
+    be written first and the suffix moved between runs.
+
+    Author: Leif Naess
+
+    Args:
+        articles: Every article in one area.
+
+    Returns:
+        Article id -> slug (no ``.md`` suffix), unique within the area.
+    """
+    slugs: dict[int, str] = {}
+    taken: set[str] = set()
+
+    for article in sorted(articles, key=lambda a: a.id):
+        base = slugify(article.header or article.title) or f"article-{article.id}"
+        slug = base
+        if slug in taken:
+            slug = f"{base}-{article.url_hash[:8]}"
+        if slug in taken:  # same header and same hash prefix
+            slug = f"{base}-{article.url_hash[:8]}-{article.id}"
+        taken.add(slug)
+        slugs[article.id] = slug
+
+    return slugs
 
 
 def _ascii_bucket(char: str) -> str:
@@ -242,7 +258,9 @@ def _chunk_label(letters: list[str]) -> str:
     return f"{letters[0]}-{letters[-1]}"
 
 
-def generate_sub_index(tag: str, label: str, articles: list[Article]) -> str:
+def generate_sub_index(
+    tag: str, label: str, articles: list[Article], slugs: dict[int, str] | None = None
+) -> str:
     """Generate a sub-index file for a chunk of articles.
 
     Author: Leif Naess
@@ -251,14 +269,19 @@ def generate_sub_index(tag: str, label: str, articles: list[Article]) -> str:
         tag: Category tag name.
         label: Chunk label (e.g., "A-F").
         articles: Articles in this chunk.
+        slugs: Slug map for the *whole area* from :func:`resolve_area_slugs`.
+            Pass it explicitly -- resolving from the chunk alone would miss
+            collisions with articles in the area's other chunks.
 
     Returns:
         Markdown string for the sub-index.
     """
     title = tag.replace("-", " ").title()
+    if slugs is None:
+        slugs = resolve_area_slugs(articles)
     lines = [f"# {title} Articles ({label}) — {len(articles)} articles\n"]
     for article in sorted(articles, key=_article_sort_key):
-        lines.append(_format_index_entry(article))
+        lines.append(_format_index_entry(article, slugs[article.id]))
     return "\n".join(lines) + "\n"
 
 
@@ -379,12 +402,13 @@ class ArticlePublisher:
             area_dir = areas_dir / area
             area_dir.mkdir(parents=True, exist_ok=True)
 
-            existing_slugs: set[str] = set()
+            # Slugs are assigned across the whole area, not the batch, so a
+            # card's filename matches what the index will link to.
+            slugs = resolve_area_slugs(index_articles.get(area, area_articles))
 
             for article in area_articles:
                 old_path = article.hub_file_path
-                slug = _resolve_slug(article, existing_slugs)
-                rel_path = f"2-areas/{area}/{slug}.md"
+                rel_path = f"2-areas/{area}/{slugs[article.id]}.md"
 
                 if old_path and old_path != rel_path:
                     old_full = self._clone_path / old_path
@@ -432,7 +456,8 @@ class ArticlePublisher:
             for old_idx in area_dir.glob("INDEX-*.md"):
                 old_idx.unlink()
 
-            index_content = generate_category_index(area, area_articles)
+            slugs = resolve_area_slugs(area_articles)
+            index_content = generate_category_index(area, area_articles, slugs)
             (area_dir / "INDEX.md").write_text(index_content, encoding="utf-8")
 
             # Write sub-index files for large areas
@@ -440,7 +465,7 @@ class ArticlePublisher:
                 sorted_articles = sorted(area_articles, key=_article_sort_key)
                 chunks = _split_alphabetical(sorted_articles)
                 for label, chunk in chunks:
-                    sub_content = generate_sub_index(area, label, chunk)
+                    sub_content = generate_sub_index(area, label, chunk, slugs)
                     filename = f"INDEX-{label.lower()}.md"
                     (area_dir / filename).write_text(sub_content, encoding="utf-8")
 

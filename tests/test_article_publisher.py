@@ -3,6 +3,7 @@
 Author: Leif Naess
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from aios.services.article_publisher import (
     generate_category_index,
     generate_overview,
     generate_summary_card,
+    resolve_area_slugs,
     slugify,
 )
 
@@ -309,3 +311,58 @@ class TestChunkLabelsAreAscii:
         articles = [_make_article(id=1, header="42 Things", url_hash="1" * 64)]
 
         assert _split_alphabetical(articles)[0][0] == "#"
+
+
+class TestSlugConsistency:
+    """Index links must name the file the card writer actually creates.
+
+    The card writer de-duplicates colliding slugs by appending ``url_hash[:8]``
+    while the index recomputed the link as plain ``slugify(header)``, so every
+    collision produced a dead link -- 4 of them in the live hub. Worse, the
+    suffix landed on whichever article happened to be written first, so the
+    assignment changed between runs and ``hub_file_path`` drifted from disk.
+
+    Author: Leif Naess
+    """
+
+    def _colliding_pair(self) -> list[Article]:
+        """Two articles in one area whose headers slugify identically."""
+        return [
+            _make_article(id=42, header="Same Header", url_hash="a" * 64),
+            _make_article(id=7, header="Same Header", url_hash="b" * 64),
+        ]
+
+    def test_index_links_resolve_to_written_cards(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Every link in a generated index points at a file that exists."""
+        pub = ArticlePublisher(repo_url="git@example.com:t/h.git", clone_path=str(tmp_path))
+        monkeypatch.setattr(pub, "_ensure_repo", lambda: None)
+        (tmp_path / "2-areas" / "ai-ml").mkdir(parents=True)
+        articles = self._colliding_pair()
+
+        pub.publish_articles(articles, index_articles={"ai-ml": articles})
+
+        area_dir = tmp_path / "2-areas" / "ai-ml"
+        links = re.findall(r"^- \[[^]]*\]\(([^)]+)\)", (area_dir / "INDEX.md").read_text(), re.M)
+        cards = {p.name for p in area_dir.glob("*.md") if not p.name.startswith("INDEX")}
+
+        assert len(links) == 2
+        # Distinct links, and the set of links is exactly the set of cards --
+        # two entries pointing at one file is the bug, not a pass.
+        assert len(set(links)) == 2
+        assert set(links) == cards
+
+    def test_slug_assignment_is_deterministic(self) -> None:
+        """Input order must not change which article keeps the bare slug."""
+        forward = resolve_area_slugs(self._colliding_pair())
+        reversed_order = resolve_area_slugs(list(reversed(self._colliding_pair())))
+
+        assert len(forward) == 2
+        assert forward == reversed_order
+
+    def test_colliding_articles_get_distinct_slugs(self) -> None:
+        """A collision still yields two different filenames."""
+        slugs = resolve_area_slugs(self._colliding_pair())
+
+        assert len(set(slugs.values())) == 2
