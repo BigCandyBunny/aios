@@ -215,7 +215,7 @@ class TestGetPydanticModelName:
         router = ModelRouter(anthropic_api_key="test")
         name = router.get_pydantic_model_name(TaskType.TASK)
 
-        assert name == "anthropic:claude-sonnet-4-20250514"
+        assert name == "anthropic:claude-sonnet-4-6"
 
 
 class TestModelRouterComplete:
