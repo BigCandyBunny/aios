@@ -318,7 +318,11 @@ class ArticlePublisher:
 
         return self._repo
 
-    def publish_articles(self, articles: list[Article]) -> list[tuple[int, str]]:
+    def publish_articles(
+        self,
+        articles: list[Article],
+        index_articles: dict[str, list[Article]],
+    ) -> list[tuple[int, str]]:
         """Write summary cards and indexes to 2-areas/{primary_tag}/.
 
         Articles are grouped by primary_tag (which maps to a context hub
@@ -327,7 +331,12 @@ class ArticlePublisher:
         Author: Leif Naess
 
         Args:
-            articles: Articles with completed summarization.
+            articles: Articles with completed summarization. Only these get
+                summary cards written.
+            index_articles: Area name -> *every* article in that area, used to
+                rebuild the indexes. Indexes are rewritten wholesale, so this
+                must not be the published batch grouped by area -- that
+                truncates each index to the batch.
 
         Returns:
             List of (article_id, hub_file_path) tuples for DB update.
@@ -365,10 +374,37 @@ class ArticlePublisher:
                 (self._clone_path / rel_path).write_text(card, encoding="utf-8")
                 results.append((article.id, rel_path))
 
-        # Write per-area INDEX.md (with sub-indexes for large areas)
+        # Rewrite each touched area's index from the FULL area set, never from
+        # `articles` -- see write_area_indexes for why.
+        self.write_area_indexes(index_articles)
+
+        return results
+
+    def write_area_indexes(self, by_area: dict[str, list[Article]]) -> dict[str, int]:
+        """Rewrite INDEX.md (and its shards) for each area from the full area set.
+
+        Every value in ``by_area`` must be *all* of that area's articles, not
+        the subset being published in this run. Each area's index is rewritten
+        wholesale and its ``INDEX-*.md`` shards are deleted first, so passing a
+        partial list silently truncates the index to whatever was passed.
+
+        Author: Leif Naess
+
+        Args:
+            by_area: Area name -> every article belonging to that area.
+
+        Returns:
+            Area name -> number of articles indexed, for areas that exist in
+            the clone. Areas with no directory are skipped.
+        """
+        areas_dir = self._clone_path / "2-areas"
         area_counts: dict[str, int] = {}
+
         for area, area_articles in by_area.items():
             area_dir = areas_dir / area
+            if not area_dir.exists():
+                logger.warning("Skipping index for %s: directory missing in hub clone", area)
+                continue
 
             # Remove old sub-index files before regenerating
             for old_idx in area_dir.glob("INDEX-*.md"):
@@ -388,7 +424,7 @@ class ArticlePublisher:
 
             area_counts[area] = len(area_articles)
 
-        return results
+        return area_counts
 
     def commit_and_push(self, message: str) -> None:
         """Stage all changes, commit, and push.

@@ -14,7 +14,9 @@ from aios.models.article import (
     SummarizeStatus,
 )
 from aios.services.article_repository import (
+    build_index_articles,
     compute_url_hash,
+    get_area_articles,
     get_failed_downloads,
     get_pending_downloads,
     get_pending_summarization,
@@ -618,3 +620,102 @@ class TestSearchArticles:
         """When neither query nor tag is provided, returns empty (no full-table dump)."""
         results = await search_articles(seeded)
         assert results == []
+
+
+async def _add_article(
+    session: AsyncSession, article_id: int, area: str, *, synced: bool
+) -> Article:
+    """Insert a summarized article in ``area``, optionally already synced."""
+    article = Article(
+        id=article_id,
+        source=ArticleSource.MEDIUM,
+        source_url=f"https://medium.com/p/article-{article_id}",
+        url_hash=f"{article_id:064d}",
+        title=f"Article {article_id}",
+        header=f"Header {article_id}",
+        primary_tag=area,
+        download_status=DownloadStatus.COMPLETED,
+        summarize_status=SummarizeStatus.COMPLETED,
+        synced_to_hub=synced,
+    )
+    session.add(article)
+    await session.commit()
+    return article
+
+
+class TestGetAreaArticles:
+    """Tests for fetching every indexable article in a set of areas.
+
+    The hub index for an area is rewritten wholesale on every publish, so the
+    publisher needs the area's full membership -- already-synced articles plus
+    the batch about to be written -- not just the batch.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_returns_synced_articles_grouped_by_area(self, session: AsyncSession) -> None:
+        """Only the requested areas come back, keyed by primary_tag."""
+        await _add_article(session, 1, "ai-ml", synced=True)
+        await _add_article(session, 2, "ai-ml", synced=True)
+        await _add_article(session, 3, "career", synced=True)
+        await _add_article(session, 4, "security", synced=True)
+
+        by_area = await get_area_articles(session, {"ai-ml", "career"})
+
+        assert set(by_area) == {"ai-ml", "career"}
+        assert {a.id for a in by_area["ai-ml"]} == {1, 2}
+        assert {a.id for a in by_area["career"]} == {3}
+
+    @pytest.mark.anyio
+    async def test_excludes_unsynced_and_unsummarized(self, session: AsyncSession) -> None:
+        """An article with no card on disk yet must not be listed in the index."""
+        await _add_article(session, 1, "ai-ml", synced=True)
+        await _add_article(session, 2, "ai-ml", synced=False)
+
+        by_area = await get_area_articles(session, {"ai-ml"})
+
+        assert {a.id for a in by_area["ai-ml"]} == {1}
+
+    @pytest.mark.anyio
+    async def test_requested_area_with_no_rows_is_absent(self, session: AsyncSession) -> None:
+        """An area with nothing synced yet yields no key rather than an empty list."""
+        by_area = await get_area_articles(session, {"ai-ml"})
+
+        assert by_area == {}
+
+
+class TestBuildIndexArticles:
+    """Tests for assembling the per-area index input for a publish run.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_merges_batch_with_already_synced(self, session: AsyncSession) -> None:
+        """The not-yet-synced batch is folded in with the area's existing articles."""
+        await _add_article(session, 1, "ai-ml", synced=True)
+        batch = [await _add_article(session, 2, "ai-ml", synced=False)]
+
+        by_area = await build_index_articles(session, batch)
+
+        assert {a.id for a in by_area["ai-ml"]} == {1, 2}
+
+    @pytest.mark.anyio
+    async def test_batch_article_not_duplicated(self, session: AsyncSession) -> None:
+        """An article already synced and re-published appears once."""
+        batch = [await _add_article(session, 1, "ai-ml", synced=True)]
+
+        by_area = await build_index_articles(session, batch)
+
+        assert [a.id for a in by_area["ai-ml"]] == [1]
+
+    @pytest.mark.anyio
+    async def test_untouched_areas_absent(self, session: AsyncSession) -> None:
+        """Areas with no article in the batch are not rewritten."""
+        await _add_article(session, 1, "security", synced=True)
+        batch = [await _add_article(session, 2, "ai-ml", synced=False)]
+
+        by_area = await build_index_articles(session, batch)
+
+        assert set(by_area) == {"ai-ml"}

@@ -3,8 +3,14 @@
 Author: Leif Naess
 """
 
+from pathlib import Path
+
+import pytest
+
 from aios.models.article import Article, ArticleSource, DownloadStatus, SummarizeStatus
 from aios.services.article_publisher import (
+    MAX_INDEX_ENTRIES,
+    ArticlePublisher,
     generate_category_abstract,
     generate_category_index,
     generate_overview,
@@ -170,3 +176,84 @@ class TestSlugify:
     def test_max_length(self) -> None:
         """Slug capped at 80 chars."""
         assert len(slugify("a" * 200)) <= 80
+
+
+class TestPublishArticlesIndexScope:
+    """The area index must cover the whole area, not just the published batch.
+
+    Regression cover for the truncation bug: ``publish_articles`` grouped the
+    incoming batch by area and rewrote each touched area's INDEX.md from that
+    batch alone, deleting the ``INDEX-*.md`` shards on the way. Every
+    incremental publish therefore replaced a full index with a few entries --
+    ai-ml went from 306 listed articles to 168 in a single run while 2140
+    summary cards sat intact on disk.
+
+    Author: Leif Naess
+    """
+
+    @pytest.fixture
+    def publisher(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ArticlePublisher:
+        """An ArticlePublisher pointed at a temp clone, with git stubbed out."""
+        pub = ArticlePublisher(repo_url="git@example.com:test/hub.git", clone_path=str(tmp_path))
+        monkeypatch.setattr(pub, "_ensure_repo", lambda: None)
+        (tmp_path / "2-areas" / "ai-ml").mkdir(parents=True)
+        return pub
+
+    def test_index_covers_area_not_just_batch(
+        self, publisher: ArticlePublisher, tmp_path: Path
+    ) -> None:
+        """Publishing one article rewrites the index from the full area set."""
+        batch = [_make_article(id=3, header="Gamma", url_hash="c" * 64)]
+        whole_area = [
+            _make_article(id=1, header="Alpha", url_hash="a" * 64),
+            _make_article(id=2, header="Beta", url_hash="b" * 64),
+            batch[0],
+        ]
+
+        publisher.publish_articles(batch, index_articles={"ai-ml": whole_area})
+
+        index = (tmp_path / "2-areas" / "ai-ml" / "INDEX.md").read_text()
+        assert "(3)" in index.splitlines()[0]
+        for header in ("Alpha", "Beta", "Gamma"):
+            assert header in index
+
+    def test_only_batch_articles_get_cards(
+        self, publisher: ArticlePublisher, tmp_path: Path
+    ) -> None:
+        """Index breadth must not cause unrelated cards to be rewritten."""
+        batch = [_make_article(id=3, header="Gamma", url_hash="c" * 64)]
+        whole_area = [
+            _make_article(id=1, header="Alpha", url_hash="a" * 64),
+            batch[0],
+        ]
+
+        results = publisher.publish_articles(batch, index_articles={"ai-ml": whole_area})
+
+        assert [article_id for article_id, _ in results] == [3]
+        area_dir = tmp_path / "2-areas" / "ai-ml"
+        assert (area_dir / "gamma.md").exists()
+        assert not (area_dir / "alpha.md").exists()
+
+    def test_large_area_shards_rebuilt_from_full_set(
+        self, publisher: ArticlePublisher, tmp_path: Path
+    ) -> None:
+        """A stale shard is replaced, and the shards hold every area article."""
+        area_dir = tmp_path / "2-areas" / "ai-ml"
+        (area_dir / "INDEX-stale.md").write_text("stale shard\n", encoding="utf-8")
+
+        count = MAX_INDEX_ENTRIES + 1
+        whole_area = [
+            _make_article(id=i, header=f"Article {i:04d}", url_hash=f"{i:064d}")
+            for i in range(count)
+        ]
+        batch = [whole_area[0]]
+
+        publisher.publish_articles(batch, index_articles={"ai-ml": whole_area})
+
+        assert not (area_dir / "INDEX-stale.md").exists()
+        shards = sorted(area_dir.glob("INDEX-*.md"))
+        assert shards, "expected shard files for an area over MAX_INDEX_ENTRIES"
+        listed = sum(
+            len([ln for ln in s.read_text().splitlines() if ln.startswith("- ")]) for s in shards
+        )
+        assert listed == count
