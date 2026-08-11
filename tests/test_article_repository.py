@@ -4,7 +4,7 @@ Author: Leif Naess
 """
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aios.models.article import (
@@ -719,3 +719,141 @@ class TestBuildIndexArticles:
         by_area = await build_index_articles(session, batch)
 
         assert set(by_area) == {"ai-ml"}
+
+
+SEARCH_TSV_DDL = """
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS search_tsv tsvector
+GENERATED ALWAYS AS (
+    setweight(to_tsvector('english', coalesce(header, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
+    setweight(to_tsvector('english', coalesce(abstract_line1, '')), 'B') ||
+    setweight(to_tsvector('english', coalesce(abstract_line2, '')), 'C') ||
+    setweight(to_tsvector('english', coalesce(abstract_line3, '')), 'C')
+) STORED
+"""
+
+
+class TestSearchArticlesFullText:
+    """Full-text retrieval, the Postgres-only path.
+
+    These exist because ILIKE cost six agent round trips on 2026-08-11 and
+    still answered "the knowledge hub has nothing on this topic" about a corpus
+    that held four directly relevant articles. Substring matching cannot match
+    a paraphrase, and the agent's response to an empty result is to rephrase
+    and search again — so recall failure IS the latency.
+
+    Skipped on SQLite: tsvector is Postgres-only, and search_tsv is a database
+    column rather than a mapped attribute, so ``create_all`` does not make it.
+    Run with TEST_DATABASE_URL=postgresql+asyncpg://...
+
+    Author: Leif Naess
+    """
+
+    @pytest.fixture
+    async def fts(self, session: AsyncSession) -> AsyncSession:
+        """Seed a paraphrase corpus and add the generated column."""
+        if session.bind.dialect.name != "postgresql":  # type: ignore[union-attr]
+            pytest.skip("full-text search requires PostgreSQL")
+        await session.execute(text(SEARCH_TSV_DDL))
+        session.add_all(
+            [
+                # Insertion order is load-bearing: the WEAK match is written
+                # first and the STRONG match last, so physical row order is the
+                # OPPOSITE of rank order. Seeded the other way round, dropping
+                # the rank ordering still passes and the test proves nothing.
+                Article(
+                    id=299,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/plant-dashboards",
+                    url_hash="299" + "0" * 61,
+                    title="Plant dashboards that nobody reads",
+                    slug="plant-dashboards",
+                    header="Plant dashboards that nobody reads",
+                    abstract_line1="Type: opinion",
+                    abstract_line2="Solves: nothing much",
+                    abstract_line3="Takeaway: agents are overrated",
+                    primary_tag="devops",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+                Article(
+                    id=301,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/knitting",
+                    url_hash="301" + "0" * 61,
+                    title="Knitting patterns for beginners",
+                    slug="knitting-patterns",
+                    header="Knitting patterns for beginners",
+                    abstract_line1="Type: hobby guide",
+                    abstract_line2="Solves: dropped stitches",
+                    abstract_line3="Takeaway: tension is everything",
+                    primary_tag="other",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+                Article(
+                    id=302,
+                    source=ArticleSource.MEDIUM,
+                    source_url="https://medium.com/p/autonomous-agents",
+                    url_hash="302" + "0" * 61,
+                    title="Autonomous Agents in Industrial Operations",
+                    slug="autonomous-agents-industrial",
+                    header="Autonomous Agents in Industrial Operations",
+                    abstract_line1="Type: field report",
+                    abstract_line2="Solves: unattended plant control",
+                    abstract_line3="Takeaway: agents beat dashboards",
+                    primary_tag="ai-ml",
+                    download_status=DownloadStatus.COMPLETED,
+                    summarize_status=SummarizeStatus.COMPLETED,
+                ),
+            ]
+        )
+        await session.flush()
+        return session
+
+    @pytest.mark.anyio
+    async def test_finds_a_paraphrase_that_ilike_cannot(self, fts: AsyncSession) -> None:
+        """The defect that motivated this: no shared substring, same meaning."""
+        results = await search_articles(fts, query="agentic AI in process industries")
+
+        assert 302 in {a.id for a in results}
+
+    @pytest.mark.anyio
+    async def test_ranks_the_relevant_article_above_the_irrelevant_one(
+        self, fts: AsyncSession
+    ) -> None:
+        """OR-ing terms buys recall; ranking is what keeps it usable.
+
+        Both 299 and 300 match. 302 matches in the header (weight A), 299 only
+        in an abstract line (weight C), and 299 sorts first by id — so this
+        fails if the rank order is lost anywhere between the SQL and the
+        returned list."""
+        results = await search_articles(fts, query="industrial agents")
+
+        assert {a.id for a in results} == {299, 302}, "expected both to match"
+        assert results[0].id == 302
+
+    @pytest.mark.anyio
+    async def test_falls_back_to_ilike_for_a_substring_no_lexeme_matches(
+        self, fts: AsyncSession
+    ) -> None:
+        """'ustrial' is inside 'Industrial' but is not a word, so no stem
+        matches it. Losing that would be a regression against today's search."""
+        results = await search_articles(fts, query="ustrial")
+
+        assert 302 in {a.id for a in results}
+
+    @pytest.mark.anyio
+    async def test_returns_empty_when_nothing_is_relevant(self, fts: AsyncSession) -> None:
+        """An honest empty result is the property that must survive. AIOS's
+        'the hub has nothing on this topic' was correct and valuable; a
+        retrieval layer that always returns something destroys it."""
+        results = await search_articles(fts, query="quantum cryptography lattices")
+
+        assert results == []
+
+    @pytest.mark.anyio
+    async def test_tag_filter_still_narrows_a_full_text_hit(self, fts: AsyncSession) -> None:
+        results = await search_articles(fts, query="industrial agents", tag="other")
+
+        assert 302 not in {a.id for a in results}
