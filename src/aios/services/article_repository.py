@@ -7,7 +7,8 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -406,6 +407,86 @@ async def mark_synced(
     await session.execute(stmt)
 
 
+# CAST(), not '::' — SQLAlchemy's text() reads a colon as the start of a bind
+# parameter, so '::tsquery' becomes a syntax error at the database.
+_FULLTEXT_SQL = """
+SELECT id
+FROM articles,
+     CAST(
+       nullif(
+         replace(CAST(plainto_tsquery('english', :q) AS text), ' & ', ' | '),
+         ''
+       ) AS tsquery
+     ) AS q
+WHERE summarize_status = :completed
+  AND search_tsv @@ q
+  AND (:tag = '' OR primary_tag = :tag)
+  AND (:source = '' OR upper(CAST(source AS text)) = upper(:source))
+ORDER BY ts_rank(search_tsv, q) DESC, created_at DESC
+LIMIT :lim
+"""
+
+
+async def _search_fulltext(
+    session: AsyncSession,
+    *,
+    query: str,
+    tag: str,
+    source: str,
+    limit: int,
+) -> list[Article]:
+    """Rank articles by Postgres full-text relevance, or return [] to fall back.
+
+    Terms are OR-ed rather than AND-ed — ``plainto_tsquery`` builds an AND, and
+    a four-word question then matches almost nothing (measured: one hit for
+    "agentic AI process industries" against a corpus holding four relevant
+    articles). Recall comes from the OR; precision comes from ``ts_rank``, which
+    weights a header match (A) above an abstract line (C).
+
+    Returns [] rather than raising in three cases, each of which must degrade to
+    the ILIKE search rather than fail the agent's lookup: a non-Postgres session
+    (SQLite in tests), a query of nothing but stopwords (``nullif`` makes the
+    tsquery NULL, matching no row), and a database without the ``search_tsv``
+    column. The last is why the statement runs inside a SAVEPOINT — a failed
+    statement poisons the surrounding transaction, so without it the fallback
+    would fail too.
+
+    Author: Leif Naess
+    """
+    if session.bind is None or session.bind.dialect.name != "postgresql":
+        return []
+
+    try:
+        async with session.begin_nested():
+            result = await session.execute(
+                text(_FULLTEXT_SQL),
+                {
+                    "q": query,
+                    # .name, not .value: SQLAlchemy's Enum stores the member
+                    # NAME ('COMPLETED'), while .value is 'completed'. Binding
+                    # the value matches no row and looks exactly like an empty
+                    # corpus, which is the failure this whole change is about.
+                    "completed": SummarizeStatus.COMPLETED.name,
+                    "tag": tag or "",
+                    "source": source or "",
+                    "lim": limit,
+                },
+            )
+            ordered_ids = [row[0] for row in result]
+    except DBAPIError:
+        logger.warning("full-text search unavailable, falling back to ILIKE", exc_info=True)
+        return []
+
+    if not ordered_ids:
+        return []
+
+    rows = await session.execute(select(Article).where(Article.id.in_(ordered_ids)))
+    by_id = {article.id: article for article in rows.scalars().all()}
+    # Re-impose the rank order: IN () gives no ordering guarantee, and losing it
+    # would silently turn a ranked shortlist back into an arbitrary one.
+    return [by_id[i] for i in ordered_ids if i in by_id]
+
+
 async def search_articles(
     session: AsyncSession,
     *,
@@ -441,6 +522,14 @@ async def search_articles(
         return []
 
     capped_limit = min(max(limit, 1), 100)
+
+    if query:
+        ranked = await _search_fulltext(
+            session, query=query, tag=tag, source=source, limit=capped_limit
+        )
+        if ranked:
+            return ranked
+
     stmt = select(Article).where(Article.summarize_status == SummarizeStatus.COMPLETED)
 
     if query:
