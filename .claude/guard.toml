@@ -17,3 +17,23 @@ gate = "make check"
 # The full suite is ~18s plus uv resolution; 900 is the default and is ample.
 # A timeout is a REFUSAL, not a pass, so a hung gate cannot become a bypass.
 timeout = 900
+
+[spec]
+# A commit that changes BEHAVIOUR is refused unless a sprint under specs/ is
+# `Status: active` and its Decisions & learnings log was updated this session.
+# The same hook also runs sprint_close: a commit flipping a spec to `done` is
+# refused while any `- [ ]` remains under `## Acceptance criteria` outside
+# `## Deferred`.
+dir = "specs"
+
+# What changes NO behaviour. This lists what is EXEMPT, never what counts as
+# "code" -- a "code" list would have to enumerate every way behaviour can
+# change, and the first thing it misses is the thing that ships unlogged. So a
+# new directory or a pyproject dependency bump still needs the log entry.
+#
+# tests/ is exempt because a test asserts, it does not act, and under TDD most
+# commits begin life as a test-only commit. Taxing that is the guard crying wolf.
+exempt = [
+    "*.md", "specs/*", "docs/*", ".claude/*", ".gitignore",
+    "tests/*", "test_*.py", "*_test.py",
+]
