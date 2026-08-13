@@ -1,0 +1,19 @@
+# Opt in to the shared hooks at ~/.claude/hooks/guard.py.
+# No file here (or a missing section) => that hook does nothing in this repo.
+
+[ci]
+# THE gate. .github/workflows/ci.yml runs this same command, which is the whole
+# point: on 2026-08-13 a push went out having run `ruff check` and `pytest` but
+# not `ruff format` or `pyright`, because the local habit and the CI job were two
+# hand-maintained lists that had drifted. One target invoked by both makes that
+# impossible rather than merely discouraged.
+#
+# `make check` = format lint typecheck test (see the Makefile). If CI ever needs
+# something this target does not do, fix the target -- a step in ci.yml that no
+# make target reproduces has forked the gate, and the hook would then be
+# guarding a subset while reporting green.
+gate = "make check"
+
+# The full suite is ~18s plus uv resolution; 900 is the default and is ample.
+# A timeout is a REFUSAL, not a pass, so a hung gate cannot become a bypass.
+timeout = 900

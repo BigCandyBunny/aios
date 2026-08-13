@@ -104,6 +104,27 @@ class TestAlertService:
         assert "chat" in text
 
     @pytest.mark.anyio
+    async def test_first_alert_sends_on_a_freshly_booted_host(
+        self, alert_service: AlertService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The cooldown must not suppress the very first alert of a type.
+
+        ``time.monotonic()`` counts from boot, and an unseen alert type defaulted
+        to 0.0, so ``now - last >= ALERT_COOLDOWN_SECONDS`` really asked "has this
+        host been up for fifteen minutes". On a long-lived box that is invisibly
+        true; for the first quarter hour after a reboot every alert was dropped
+        without a word — including the alerts about whatever caused the reboot.
+
+        It stayed hidden because the suite only ever ran on machines with days of
+        uptime. CI on a fresh runner is what exposed it.
+        """
+        monkeypatch.setattr("aios.services.alerts.time.monotonic", lambda: 5.0)
+
+        await alert_service.agent_error("chat", "Test error", chat_id=100)
+
+        _get_mock(alert_service).assert_awaited_once()
+
+    @pytest.mark.anyio
     async def test_budget_threshold_sends_alert(self, alert_service: AlertService) -> None:
         """Budget threshold sends a Telegram message."""
         await alert_service.budget_threshold("task", spent_usd=4.50, budget_usd=5.00)

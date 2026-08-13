@@ -32,9 +32,14 @@ class AlertService:
 
         Author: Leif Naess
         """
-        now = time.monotonic()
-        last = self._last_sent.get(alert_type, 0.0)
-        return (now - last) >= ALERT_COOLDOWN_SECONDS
+        last = self._last_sent.get(alert_type)
+        if last is None:
+            # Never sent — always allowed. Defaulting to 0.0 instead compared
+            # against time.monotonic(), which counts from boot, so the first
+            # alert of each type was suppressed until the host had been up for
+            # ALERT_COOLDOWN_SECONDS. Silent, and worst exactly after a reboot.
+            return True
+        return (time.monotonic() - last) >= ALERT_COOLDOWN_SECONDS
 
     def _mark_sent(self, alert_type: str) -> None:
         """Record that an alert was sent.
