@@ -5,9 +5,9 @@ Personal agentic AI system with a layered architecture for processing tasks via 
 ## Architecture
 
 - **Layer 1 — Scheduled Workflows:** Caddy reverse proxy, FastAPI webhook handler, Celery workers, workflow engine (Event → Nodes → Result). Celery Beat for scheduled tasks, Redis for message brokering, PostgreSQL for persistence.
-- **Layer 2 — AI Agents:** Chat agent (Sonnet via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent (Opus, $5 budget cap). Both agents share tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation, typed article search and summary retrieval (the chain INDEX.md `[#N]` markers → `get_article_summary` keeps lookup token-cheap).
+- **Layer 2 — AI Agents:** Chat agent (GLM 5.2 via Pydantic AI) handles Telegram and web UI conversations. Delegates complex tasks to task agent ($5 budget cap). Both agents share tools: web search, PDF Q&A, database queries, context hub, n8n automation, task delegation, typed article search and summary retrieval (the chain INDEX.md `[#N]` markers → `get_article_summary` keeps lookup token-cheap).
 - **Layer 3 — Context Hub:** GitHub-hosted markdown knowledge store with tiered loading (L0 scan → L1 overview → L2 full file). Agents read and write with audit trail. 8,600+ articles from Medium and Notion categorized across 22 knowledge areas.
-- **Layer 4 — Model Router:** Routes tasks to Claude API (Haiku/Sonnet/Opus) or local Ollama models based on task complexity. Automatic fallback when local models are unavailable.
+- **Layer 4 — Model Router:** Routes tasks to OpenRouter (z.ai GLM 5.2), the Claude API or local Ollama models based on task complexity. Automatic fallback to the configured cloud backend when local models are unavailable.
 - **Layer 5 — Article Pipeline:** Crawl4AI downloads Medium articles with cookie auth, Notion API syncs database pages live, Google Drive PDF sync with 3-layer dedup, Ollama qwen3:8b summarizes and categorizes, summary cards published to context hub. Reading-list scraper with binary delta-state for incremental ingestion. Hybrid summary tiering — articles over 2000 words get an additional ~80-token expanded abstract in PostgreSQL. n8n webhook receiver for RSS and external sources. Celery Beat for ongoing sync.
 - **Layer 6 — Daily Briefing:** Template-based daily summary at 07:00 UTC covering articles, emails, chat activity, and system events. Delivered via Telegram, stored in database for dashboard access.
 - **Layer 7 — Telegram Surface:** Terse output mode (default) keeps chat agent and email summary replies under ~500 chars on iPhone. Slash commands `/more <id>` (summary card) and `/full <id>` (article body) are dispatched directly from the webhook before the agent — zero token cost. `/more` shows the expanded summary when present, silently falls back to the standard 3-line abstract.
@@ -72,7 +72,7 @@ uv run python scripts/smoke_test.py --telegram # Telegram agent only
 ## Tech Stack
 
 - **Backend:** Python 3.13+, FastAPI, Celery, Redis, PostgreSQL, SQLAlchemy (async), Alembic
-- **AI:** Pydantic AI, Anthropic Claude API (Haiku/Sonnet/Opus), Ollama (local LLMs)
+- **AI:** Pydantic AI, OpenRouter (z.ai GLM 5.2), Anthropic Claude API, Ollama (local LLMs)
 - **Frontend:** SvelteKit, TypeScript, Tailwind CSS
 - **Infrastructure:** Docker Compose, Caddy (HTTPS + reverse proxy)
 - **Integrations:** Gmail (OAuth2), Google Drive (PDF sync), Telegram Bot API, Notion API (live sync), n8n (webhook triggers), DuckDuckGo (web search), Proxmox VE API (homelab inventory)
@@ -126,8 +126,8 @@ src/aios/
     briefing.py          # Daily briefing data gathering + formatting
     alerts.py            # Telegram alerts (rate-limited) for errors/budget/degradation
   agents/
-    chat_agent.py        # Sonnet chat agent (Pydantic AI)
-    task_agent.py        # Opus task agent ($5 budget cap)
+    chat_agent.py        # Chat agent (Pydantic AI), model chosen by the router
+    task_agent.py        # Task agent ($5 budget cap)
     identity.py          # SOUL.md + TASK.md loader
     budget.py            # Token counting, soft/hard caps
     tools/
@@ -139,15 +139,6 @@ src/aios/
       article_lookup.py  # Typed search_articles + get_article_summary for the chat agent
       pdf_query.py       # Download, search, Q&A on PDFs
       n8n_trigger.py     # Workflow registry + trigger
-  homelab/
-    models.py            # Pydantic records + ORM rows in the `homelab` schema
-    tasks.py             # async run_inspector orchestrator (probes → snapshot → render)
-    inspector/
-      proxmox.py         # Proxmox VE API client, VM/storage/disk parsing
-      zfs.py             # ZFS pool metrics via Proxmox API
-      ollama.py          # GPU host health probe (partial-failure tolerant)
-      snapshot.py        # SnapshotWriter + diff-against-previous
-      renderer.py        # Markdown reports (vm_overview, disks, alerts)
   context/
     hub.py               # Git clone/pull/push manager
     loader.py            # Tiered loader with token budget
@@ -181,7 +172,7 @@ See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 - **Auth:** Redis-backed sessions with TTL, login brute-force protection (5 attempts/IP/15 min), `secure` cookies in production
 - **Prompt injection:** Untrusted data wrapped in XML delimiters, structured message history, system prompt hardening
 - **Database:** Agent queries via read-only PostgreSQL role, parameterized only
-- **Budget:** Mid-run enforcement via pydantic-ai `UsageLimits`, soft cap (80%), hard cap (100%), Anthropic dashboard backstop
+- **Budget:** Mid-run enforcement via pydantic-ai `UsageLimits`, soft cap (80%), hard cap (100%), provider dashboard backstop
 - **Credentials:** OAuth tokens encrypted at rest (Fernet), `.env` at `600` permissions
 - **Context hub:** `0-identity/` read-only, write rate limits, singleton with `asyncio.Lock`, commit audit trail
 - **PDF:** Size limits (50MB/500 pages), file hash deduplication, output delimiters
@@ -194,16 +185,27 @@ See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 
 Tasks are routed to the cheapest capable model via `.env` configuration:
 
+Route values are `provider:model`, where provider is `openrouter`, `claude` or
+`ollama`. OpenRouter model IDs are used verbatim.
+
 | Task | Default | Can route to local |
 |------|---------|-------------------|
-| Email summarization | `claude:haiku` | `ollama:qwen3:8b` |
-| Simple chat | `claude:sonnet` | `ollama:qwen3:32b` |
-| Complex chat | `claude:sonnet` | Keep on Claude |
-| Task agent | `claude:opus` | Keep on Claude |
-| PDF Q&A | `claude:haiku` | `ollama:qwen3:32b` |
-| Context scan | `claude:haiku` | `ollama:qwen3:8b` |
+| Email summarization | `openrouter:z-ai/glm-5.2` | `ollama:qwen3:8b` |
+| Simple chat | `openrouter:z-ai/glm-5.2` | `ollama:qwen3:32b` |
+| Complex chat | `openrouter:z-ai/glm-5.2` | Keep on the cloud backend |
+| Task agent | `openrouter:z-ai/glm-5.2` | Keep on the cloud backend |
+| PDF Q&A | `openrouter:z-ai/glm-5.2` | `ollama:qwen3:32b` |
+| Context scan | `openrouter:z-ai/glm-5.2` | `ollama:qwen3:8b` |
 
-Switching is a `.env` change — no code modification needed. Automatic fallback to Claude when Ollama is unavailable.
+Switching is a `.env` change — no code modification needed. Automatic fallback to
+the configured cloud backend when Ollama is unavailable.
+
+### Checking that routing works
+
+`scripts/kh_routing_canary.sh` makes one real agent call and asserts the agent
+called `search_articles` — read from the `aios_tool_calls_total` metric, so a
+fluent answer that never touched the corpus cannot pass. It resets its own
+conversation thread first, so the result never depends on a previous run.
 
 ## Development
 

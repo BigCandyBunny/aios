@@ -39,6 +39,15 @@ AGENT_ERRORS = Counter(
     labelnames=["agent", "error_type"],
 )
 
+# Which tool the agent actually reached for. The KH routing canary used to infer
+# this from Postgres index counters, which silently mis-reported a real search as
+# a regression whenever the planner picked a different access path.
+TOOL_CALLS = Counter(
+    "aios_tool_calls_total",
+    "Total agent tool invocations by tool name",
+    labelnames=["tool"],
+)
+
 AGENT_LATENCY = Histogram(
     "aios_agent_duration_seconds",
     "Agent call duration",

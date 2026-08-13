@@ -52,7 +52,10 @@ async def websocket_chat(websocket: WebSocket) -> None:
         return
 
     settings = websocket.app.state.settings
-    os.environ.setdefault("ANTHROPIC_API_KEY", settings.anthropic_api_key)
+    if settings.anthropic_api_key:
+        os.environ.setdefault("ANTHROPIC_API_KEY", settings.anthropic_api_key)
+    if settings.openrouter_api_key:
+        os.environ.setdefault("OPENROUTER_API_KEY", settings.openrouter_api_key)
 
     session_factory = get_db_session_factory()
     if session_factory is None:

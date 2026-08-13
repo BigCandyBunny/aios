@@ -10,10 +10,14 @@ from pydantic_ai.usage import UsageLimits
 
 logger = logging.getLogger(__name__)
 
-# Anthropic pricing per million tokens (as of 2025)
+# Pricing per million tokens. OpenRouter rates are the z.ai first-party list price
+# (verified against https://openrouter.ai/api/v1/models, 2026-08-12).
 MODEL_PRICING: dict[str, dict[str, float]] = {
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
     "claude-opus-4-8": {"input": 5.0, "output": 25.0},
+    "z-ai/glm-5.2": {"input": 0.50, "output": 3.15},
+    "z-ai/glm-5.1": {"input": 1.40, "output": 4.40},
+    "z-ai/glm-4.7": {"input": 0.40, "output": 1.75},
 }
 
 DEFAULT_BUDGET_USD = 5.0

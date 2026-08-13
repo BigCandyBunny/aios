@@ -44,7 +44,7 @@ from aios.agents.tools.pdf_query import (
 from aios.agents.tools.web_search import WebSearchResult, web_search
 from aios.context.hub import ContextHub
 from aios.context.loader import ContextLoader
-from aios.metrics import AGENT_CALLS, AGENT_ERRORS, AGENT_LATENCY
+from aios.metrics import AGENT_CALLS, AGENT_ERRORS, AGENT_LATENCY, TOOL_CALLS
 from aios.models.message import Message, MessageRole
 from aios.services.model_router import ModelRouter, classify_complexity
 from aios.services.n8n import N8nService
@@ -78,6 +78,19 @@ ARTICLE_TOOL_INSTRUCTION = (
     "of IDs and headers; follow up with `get_article_summary(article_id)` to read the "
     "full structured card for the few that look relevant. Do not load article bodies "
     "unless the user explicitly asks."
+    "\n\nTWO DIFFERENT STORES, two different systems — do not confuse them. The "
+    "KNOWLEDGE HUB is the Postgres `articles` corpus of ingested articles, and "
+    "the only tool that reaches it is `search_articles`. The CONTEXT HUB is the "
+    "`aios-context` git repo, a markdown vault of hand-written notes, reached "
+    "with `read_context`. When the user says "
+    '"knowledge hub", "my corpus", "my articles", "my saved reading", or asks '
+    '"what do I have on X", they mean the knowledge hub: call `search_articles`. '
+    "`read_context` is not a substitute for it and never satisfies that request."
+    "\n\nThe knowledge-hub search is the FIRST stage, not the whole answer. Its "
+    "results are the context you then use to frame a live `search_web` call, so "
+    "the fresh material is grounded in what the user has already collected. "
+    "Search the corpus first, then the web — never skip the corpus and go "
+    "straight to the web, and never substitute one for the other."
 )
 
 
@@ -109,7 +122,7 @@ class ChatDeps:
 
     chat_id: int
     session_factory: async_sessionmaker[AsyncSession]
-    anthropic_api_key: str
+    anthropic_api_key: str = ""
     context_hub: ContextHub | None = None
     context_loader: ContextLoader | None = None
     pdf_service: PdfService | None = None
@@ -141,6 +154,7 @@ def create_chat_agent(
 
         Author: Leif Naess
         """
+        TOOL_CALLS.labels(tool="search_web").inc()
         results: list[WebSearchResult] = await web_search(query, max_results)
         if not results:
             return "No search results found."
@@ -159,13 +173,21 @@ def create_chat_agent(
 
     @agent.tool
     async def read_context(ctx: RunContext[ChatDeps], path: str = "", depth: str = "L0") -> str:
-        """Read from the context hub knowledge store.
+        """Read notes from the context hub — the ``aios-context`` git repo.
+
+        A markdown vault of hand-written notes under 0-identity/ .. 5-archive/,
+        synced from GitHub. It holds notes ABOUT topics, not saved articles.
+
+        This is NOT the knowledge hub. The knowledge hub is a Postgres corpus of
+        ingested articles reached only by ``search_articles``; nothing in this
+        repo can answer "what do I have on X" or "search my knowledge hub".
 
         Use depth=L0 to scan all areas, L1 to read a folder's overview,
         L2 to read a specific file. Start with L0, then drill down.
 
         Author: Leif Naess
         """
+        TOOL_CALLS.labels(tool="read_context").inc()
         if ctx.deps.context_loader is None:
             return "Context hub is not configured."
         return context_read(
@@ -182,9 +204,15 @@ def create_chat_agent(
         tag: str = "",
         limit: int = 10,
     ) -> str:
-        """Find ingested articles by keyword and/or tag — returns a small markdown shortlist.
+        """Search the knowledge hub — the Postgres ``articles`` corpus — by keyword and/or tag.
 
-        Use this for "is there an article about X" or "find my articles on Y".
+        Roughly ten thousand articles ingested from bookmarks and email, with a
+        full-text index. This is the ONLY tool that reads them; the context hub
+        git repo does not contain them.
+
+        Use it for "is there an article about X", "find my articles on Y",
+        "what do I have on Z", and for any request naming the knowledge hub,
+        the corpus, or saved reading.
         ``query`` matches title / header / abstract; ``tag`` is one of
         ``ai-ml``, ``engineering``, ``business-strategy``, ``devops``,
         ``security``, ``data-science``, ``product``, ``career``, ``open-source``,
@@ -193,6 +221,7 @@ def create_chat_agent(
 
         Author: Leif Naess
         """
+        TOOL_CALLS.labels(tool="search_articles").inc()
         async with ctx.deps.session_factory() as session:
             return await search_articles_tool(session, query=query, tag=tag, limit=limit)
 
@@ -406,15 +435,18 @@ async def handle_message(
     """
     import os
 
-    os.environ.setdefault("ANTHROPIC_API_KEY", deps.anthropic_api_key)
+    if deps.anthropic_api_key:
+        os.environ.setdefault("ANTHROPIC_API_KEY", deps.anthropic_api_key)
+    if deps.model_router is not None:
+        deps.model_router.export_provider_env()
 
     import time
 
-    await save_message(deps.session_factory, deps.chat_id, MessageRole.USER, user_message)
-
-    history = await load_conversation_history(deps.session_factory, deps.chat_id)
-    # Exclude the last message (the one we just saved) — it will be the prompt
-    prior_history = history[:-1] if history else []
+    # History is loaded — and the prompt persisted — around the run, never before it.
+    # Saving the USER message up front meant a failed run (model outage, rate limit)
+    # left an unanswered question in the thread forever; the next successful call
+    # read the backlog back and answered that instead. See 2026-08-13, chat 900001.
+    prior_history = await load_conversation_history(deps.session_factory, deps.chat_id)
 
     # Select model via router based on message complexity
     model_override: str | None = None
@@ -438,6 +470,7 @@ async def handle_message(
         AGENT_LATENCY.labels(agent="chat").observe(time.perf_counter() - start)
 
     response_text = result.output
+    await save_message(deps.session_factory, deps.chat_id, MessageRole.USER, user_message)
     await save_message(deps.session_factory, deps.chat_id, MessageRole.ASSISTANT, response_text)
 
     return response_text

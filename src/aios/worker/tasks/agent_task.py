@@ -19,6 +19,7 @@ def run_task_agent(self: object, task_description: str, chat_id: int) -> dict[st
     """
     from aios.agents.task_agent import run_task
     from aios.config import Settings
+    from aios.services.model_router import ModelRouter
     from aios.services.telegram import TelegramService
 
     settings = Settings()  # type: ignore[call-arg]
@@ -28,6 +29,7 @@ def run_task_agent(self: object, task_description: str, chat_id: int) -> dict[st
             task_description=task_description,
             chat_id=chat_id,
             anthropic_api_key=settings.anthropic_api_key,
+            model_router=ModelRouter.from_settings(settings),
         )
     )
 

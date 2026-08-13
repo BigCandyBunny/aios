@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     # Anthropic
     anthropic_api_key: str = ""
 
+    # OpenRouter — multi-provider gateway (e.g. z.ai GLM); used by "openrouter:" routes
+    openrouter_api_key: str = ""
+
     # Output verbosity (single-user knob today; per-user later)
     # terse    = compact Telegram output, slash-commands for full text
     # standard = pre-existing prompts and agent behavior
@@ -131,13 +134,14 @@ class Settings(BaseSettings):
     # Ollama
     ollama_base_url: str = ""
 
-    # Model routing — format: "provider:model" (e.g., "claude:haiku", "ollama:qwen3:8b")
-    model_route_summarize: str = "claude:haiku"
-    model_route_chat_simple: str = "claude:sonnet"
-    model_route_chat_complex: str = "claude:sonnet"
-    model_route_task: str = "claude:opus"
-    model_route_pdf_qa: str = "claude:haiku"
-    model_route_context_scan: str = "claude:haiku"
+    # Model routing — format: "provider:model"
+    # (e.g., "openrouter:z-ai/glm-5.2", "claude:haiku", "ollama:qwen3:8b")
+    model_route_summarize: str = "openrouter:z-ai/glm-5.2"
+    model_route_chat_simple: str = "openrouter:z-ai/glm-5.2"
+    model_route_chat_complex: str = "openrouter:z-ai/glm-5.2"
+    model_route_task: str = "openrouter:z-ai/glm-5.2"
+    model_route_pdf_qa: str = "openrouter:z-ai/glm-5.2"
+    model_route_context_scan: str = "openrouter:z-ai/glm-5.2"
 
     # Auth
     admin_password: str = ""

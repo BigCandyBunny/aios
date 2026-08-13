@@ -1,17 +1,19 @@
 """Model router — central model selection based on task type.
 
-Routes LLM calls to Claude API or local Ollama based on configuration.
-Falls back to Claude when Ollama is unavailable.
+Routes LLM calls to the Claude API, an OpenRouter model or local Ollama based on
+configuration. Falls back to the configured cloud backend when Ollama is unavailable.
 
 Author: Leif Naess
 """
 
 import enum
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
+import openai
 
 from aios.services.ollama import OllamaError, OllamaService
 
@@ -42,6 +44,10 @@ CLAUDE_FALLBACKS: dict[TaskType, str] = {
     TaskType.CONTEXT_SCAN: "claude-haiku-4-5-20251001",
 }
 
+# OpenRouter — OpenAI-compatible gateway, model IDs are used verbatim (e.g. "z-ai/glm-5.2")
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_FALLBACK_MODEL = "z-ai/glm-5.2"
+
 # Claude model name mapping
 CLAUDE_MODEL_MAP: dict[str, str] = {
     "haiku": "claude-haiku-4-5-20251001",
@@ -57,7 +63,7 @@ class RoutingResult:
     Author: Leif Naess
     """
 
-    provider: str  # "claude" or "ollama"
+    provider: str  # "claude", "openrouter" or "ollama"
     model: str
     text: str
     input_tokens: int = 0
@@ -76,8 +82,11 @@ class CostTracker:
     claude_output_tokens: int = 0
     ollama_input_tokens: int = 0
     ollama_output_tokens: int = 0
+    openrouter_input_tokens: int = 0
+    openrouter_output_tokens: int = 0
     claude_calls: int = 0
     ollama_calls: int = 0
+    openrouter_calls: int = 0
     fallback_count: int = 0
     _model_calls: dict[str, int] = field(default_factory=dict)
 
@@ -97,6 +106,10 @@ class CostTracker:
             self.ollama_input_tokens += result.input_tokens
             self.ollama_output_tokens += result.output_tokens
             self.ollama_calls += 1
+        elif result.provider == "openrouter":
+            self.openrouter_input_tokens += result.input_tokens
+            self.openrouter_output_tokens += result.output_tokens
+            self.openrouter_calls += 1
 
         if result.fallback_used:
             self.fallback_count += 1
@@ -117,13 +130,18 @@ class CostTracker:
                 "input_tokens": self.ollama_input_tokens,
                 "output_tokens": self.ollama_output_tokens,
             },
+            "openrouter": {
+                "calls": self.openrouter_calls,
+                "input_tokens": self.openrouter_input_tokens,
+                "output_tokens": self.openrouter_output_tokens,
+            },
             "fallbacks": self.fallback_count,
             "per_model": dict(self._model_calls),
         }
 
 
 def _parse_route(route_str: str) -> tuple[str, str]:
-    """Parse a route string like 'claude:haiku' or 'ollama:qwen3:8b'.
+    """Parse a route string like 'claude:haiku', 'openrouter:z-ai/glm-5.2' or 'ollama:qwen3:8b'.
 
     Returns (provider, model).
 
@@ -154,12 +172,41 @@ class ModelRouter:
         anthropic_api_key: str,
         ollama_service: OllamaService | None = None,
         routes: dict[TaskType, str] | None = None,
+        openrouter_api_key: str = "",
     ) -> None:
+        self._anthropic_api_key = anthropic_api_key
+        self._openrouter_api_key = openrouter_api_key
         self._anthropic_client = anthropic.AsyncAnthropic(api_key=anthropic_api_key)
+        self._openrouter_client = openai.AsyncOpenAI(
+            api_key=openrouter_api_key or "unset",
+            base_url=OPENROUTER_BASE_URL,
+        )
         self._ollama = ollama_service
         self._routes = routes or {}
         self._cost_tracker = CostTracker()
         self._ollama_available: bool | None = None
+
+    def export_provider_env(self) -> None:
+        """Publish provider credentials to os.environ for pydantic-ai providers.
+
+        pydantic-ai resolves 'anthropic:' and 'openrouter:' model strings through
+        provider classes that read the process environment; the keys themselves come
+        from .env via Settings, which never exports them. Existing values win.
+
+        Author: Leif Naess
+        """
+        if self._anthropic_api_key:
+            os.environ.setdefault("ANTHROPIC_API_KEY", self._anthropic_api_key)
+        if self._openrouter_api_key:
+            os.environ.setdefault("OPENROUTER_API_KEY", self._openrouter_api_key)
+
+    @property
+    def openrouter_api_key(self) -> str:
+        """Return the configured OpenRouter API key.
+
+        Author: Leif Naess
+        """
+        return self._openrouter_api_key
 
     @property
     def cost_tracker(self) -> CostTracker:
@@ -176,6 +223,7 @@ class ModelRouter:
         Author: Leif Naess
         """
         api_key: str = getattr(settings, "anthropic_api_key", "")
+        openrouter_key: str = getattr(settings, "openrouter_api_key", "")
         ollama_url: str = getattr(settings, "ollama_base_url", "")
 
         ollama = OllamaService(base_url=ollama_url) if ollama_url else None
@@ -187,7 +235,24 @@ class ModelRouter:
             if route_str:
                 routes[task_type] = route_str
 
-        return cls(anthropic_api_key=api_key, ollama_service=ollama, routes=routes)
+        return cls(
+            anthropic_api_key=api_key,
+            ollama_service=ollama,
+            routes=routes,
+            openrouter_api_key=openrouter_key,
+        )
+
+    def _fallback_route(self, task_type: TaskType) -> tuple[str, str]:
+        """Resolve the backend used when a route is missing or Ollama is down.
+
+        Prefers OpenRouter when it is the only configured cloud backend, so an
+        Anthropic-free deployment never silently routes to a key it does not have.
+
+        Author: Leif Naess
+        """
+        if self._openrouter_api_key and not self._anthropic_api_key:
+            return "openrouter", OPENROUTER_FALLBACK_MODEL
+        return "claude", CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
 
     def get_route(self, task_type: TaskType) -> tuple[str, str]:
         """Resolve the provider and model for a task type.
@@ -196,8 +261,7 @@ class ModelRouter:
         """
         route_str = self._routes.get(task_type, "")
         if not route_str:
-            fallback_model = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
-            return "claude", fallback_model
+            return self._fallback_route(task_type)
 
         provider, model = _parse_route(route_str)
         return provider, model
@@ -205,8 +269,9 @@ class ModelRouter:
     def get_pydantic_model_name(self, task_type: TaskType) -> str:
         """Return a pydantic-ai compatible model string for a task type.
 
-        Returns 'anthropic:<model>' for Claude or 'openai:<model>' for Ollama.
-        Falls back to Claude if Ollama is not configured.
+        Returns 'anthropic:<model>' for Claude, 'openrouter:<model>' for OpenRouter
+        or 'openai:<model>' for Ollama. Falls back to the configured cloud backend
+        if Ollama is not configured.
 
         Author: Leif Naess
         """
@@ -216,17 +281,29 @@ class ModelRouter:
             resolved = _resolve_claude_model(model)
             return f"anthropic:{resolved}"
 
+        if provider == "openrouter":
+            return f"openrouter:{model}"
+
         if provider == "ollama":
             if self._ollama and self._ollama.is_configured:
                 return f"openai:{model}"
-            # Ollama not available — fall back to Claude
-            fallback = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
-            logger.info("Ollama not configured, falling back to anthropic:%s", fallback)
-            return f"anthropic:{fallback}"
+            # Ollama not available — fall back to the configured cloud backend
+            name = self._pydantic_fallback_name(task_type)
+            logger.info("Ollama not configured, falling back to %s", name)
+            return name
 
-        # Unknown provider — default to Claude fallback
-        fallback = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
-        return f"anthropic:{fallback}"
+        # Unknown provider — default to the configured cloud backend
+        return self._pydantic_fallback_name(task_type)
+
+    def _pydantic_fallback_name(self, task_type: TaskType) -> str:
+        """Return the pydantic-ai model string for the fallback backend.
+
+        Author: Leif Naess
+        """
+        provider, model = self._fallback_route(task_type)
+        if provider == "openrouter":
+            return f"openrouter:{model}"
+        return f"anthropic:{_resolve_claude_model(model)}"
 
     @property
     def ollama_base_url(self) -> str | None:
@@ -295,11 +372,19 @@ class ModelRouter:
             if not allow_fallback:
                 raise OllamaError(f"Ollama unavailable for {task_type} and fallback is disabled")
 
-            # Fallback to Claude
-            logger.info("Ollama unavailable for %s, falling back to Claude", task_type)
-            fallback_model = CLAUDE_FALLBACKS.get(task_type, "claude-haiku-4-5-20251001")
-            result = await self._call_claude(fallback_model, messages, system, max_tokens)
+            # Fallback to the configured cloud backend
+            fb_provider, fb_model = self._fallback_route(task_type)
+            logger.info("Ollama unavailable for %s, falling back to %s", task_type, fb_provider)
+            if fb_provider == "openrouter":
+                result = await self._call_openrouter(fb_model, messages, system, max_tokens)
+            else:
+                result = await self._call_claude(fb_model, messages, system, max_tokens)
             result.fallback_used = True
+            self._cost_tracker.record(result)
+            return result
+
+        if provider == "openrouter":
+            result = await self._call_openrouter(model, messages, system, max_tokens)
             self._cost_tracker.record(result)
             return result
 
@@ -402,6 +487,39 @@ class ModelRouter:
             text=text,
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
+        )
+
+    async def _call_openrouter(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        system: str,
+        max_tokens: int,
+    ) -> RoutingResult:
+        """Call OpenRouter via its OpenAI-compatible chat completions endpoint.
+
+        Author: Leif Naess
+        """
+        api_messages: list[dict[str, str]] = []
+        if system:
+            api_messages.append({"role": "system", "content": system})
+        api_messages.extend({"role": m["role"], "content": m["content"]} for m in messages)
+
+        response = await self._openrouter_client.chat.completions.create(
+            model=model,
+            max_tokens=max_tokens,
+            messages=api_messages,  # type: ignore[arg-type]
+        )
+
+        text = (response.choices[0].message.content or "") if response.choices else ""
+        usage = response.usage
+
+        return RoutingResult(
+            provider="openrouter",
+            model=model,
+            text=text,
+            input_tokens=usage.prompt_tokens if usage else 0,
+            output_tokens=usage.completion_tokens if usage else 0,
         )
 
 

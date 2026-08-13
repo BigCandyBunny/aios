@@ -76,9 +76,7 @@ class TestCreatePage:
         writer = _writer()
         writer._post_page = AsyncMock(return_value={"id": "p"})  # type: ignore[method-assign]
 
-        await writer.create_page(
-            _bm(media_urls=[], image_urls=["https://pbs.twimg.com/p.png"])
-        )
+        await writer.create_page(_bm(media_urls=[], image_urls=["https://pbs.twimg.com/p.png"]))
 
         body = writer._post_page.await_args.args[0]  # type: ignore[union-attr]
         image_blocks = [b for b in body["children"] if b.get("type") == "image"]

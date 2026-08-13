@@ -101,9 +101,7 @@ def upgrade() -> None:
         sa.Column("size_bytes", sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("alloc_bytes", sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("free_bytes", sa.BigInteger(), nullable=False, server_default="0"),
-        sa.Column(
-            "fragmentation_pct", sa.Integer(), nullable=False, server_default="0"
-        ),
+        sa.Column("fragmentation_pct", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("dedup_ratio", sa.Float(), nullable=False, server_default="1.0"),
         schema="homelab",
     )

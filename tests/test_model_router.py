@@ -3,12 +3,14 @@
 Author: Leif Naess
 """
 
+import os
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from aios.services.model_router import (
+    OPENROUTER_FALLBACK_MODEL,
     CostTracker,
     ModelRouter,
     RoutingResult,
@@ -365,3 +367,190 @@ class TestClassifyComplexity:
     def test_delegation_keyword(self) -> None:
         """Delegation request classified as complex."""
         assert classify_complexity("Can you delegate this task?") == TaskType.CHAT_COMPLEX
+
+
+class TestOpenRouterProvider:
+    """Tests for the OpenRouter provider route.
+
+    Author: Leif Naess
+    """
+
+    def test_parse_openrouter_route(self) -> None:
+        """Parse an openrouter route with a slash-qualified model."""
+        provider, model = _parse_route("openrouter:z-ai/glm-5.2")
+        assert provider == "openrouter"
+        assert model == "z-ai/glm-5.2"
+
+    def test_pydantic_model_name(self) -> None:
+        """OpenRouter route returns an 'openrouter:' prefixed model string."""
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            routes={TaskType.TASK: "openrouter:z-ai/glm-5.2"},
+        )
+        assert router.get_pydantic_model_name(TaskType.TASK) == "openrouter:z-ai/glm-5.2"
+
+    def test_fallback_is_openrouter_without_anthropic_key(self) -> None:
+        """With no Anthropic key, the unconfigured-route fallback is OpenRouter."""
+        router = ModelRouter(anthropic_api_key="", openrouter_api_key="test-or-key")
+
+        provider, model = router.get_route(TaskType.TASK)
+        assert provider == "openrouter"
+        assert model == OPENROUTER_FALLBACK_MODEL
+        assert router.get_pydantic_model_name(TaskType.TASK) == (
+            f"openrouter:{OPENROUTER_FALLBACK_MODEL}"
+        )
+
+    def test_fallback_stays_claude_when_anthropic_key_present(self) -> None:
+        """An Anthropic key keeps the existing Claude fallback behaviour."""
+        router = ModelRouter(anthropic_api_key="test", openrouter_api_key="test-or-key")
+
+        provider, _ = router.get_route(TaskType.TASK)
+        assert provider == "claude"
+
+    def test_ollama_unavailable_falls_back_to_openrouter(self) -> None:
+        """Unconfigured Ollama falls back to OpenRouter when that is the fallback."""
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            routes={TaskType.SUMMARIZE: "ollama:qwen3:8b"},
+        )
+        assert router.get_pydantic_model_name(TaskType.SUMMARIZE).startswith("openrouter:")
+
+    def test_from_settings_reads_openrouter_key(self) -> None:
+        """from_settings picks up openrouter_api_key and openrouter routes."""
+        settings = MagicMock()
+        settings.anthropic_api_key = ""
+        settings.openrouter_api_key = "test-or-key"
+        settings.ollama_base_url = ""
+        settings.model_route_summarize = "openrouter:z-ai/glm-5.2"
+        settings.model_route_chat_simple = "openrouter:z-ai/glm-5.2"
+        settings.model_route_chat_complex = "openrouter:z-ai/glm-5.2"
+        settings.model_route_task = "openrouter:z-ai/glm-5.2"
+        settings.model_route_pdf_qa = "openrouter:z-ai/glm-5.2"
+        settings.model_route_context_scan = "openrouter:z-ai/glm-5.2"
+
+        router = ModelRouter.from_settings(settings)
+
+        assert router.get_route(TaskType.TASK) == ("openrouter", "z-ai/glm-5.2")
+        assert router.openrouter_api_key == "test-or-key"
+
+    @pytest.mark.anyio
+    async def test_complete_calls_openrouter(self) -> None:
+        """OpenRouter route posts to the OpenAI-compatible endpoint and reports usage."""
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock(message=MagicMock(content="Hello from GLM"))]
+        mock_response.usage.prompt_tokens = 120
+        mock_response.usage.completion_tokens = 34
+
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            routes={TaskType.SUMMARIZE: "openrouter:z-ai/glm-5.2"},
+        )
+
+        with patch.object(
+            router._openrouter_client.chat.completions, "create", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_response
+
+            result = await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "Summarize this"}],
+                system="Be brief.",
+                max_tokens=256,
+            )
+
+        assert result.provider == "openrouter"
+        assert result.model == "z-ai/glm-5.2"
+        assert result.text == "Hello from GLM"
+        assert result.input_tokens == 120
+        assert result.output_tokens == 34
+        assert mock_create.await_args is not None
+        kwargs = mock_create.await_args.kwargs
+        assert kwargs["model"] == "z-ai/glm-5.2"
+        assert kwargs["messages"][0] == {"role": "system", "content": "Be brief."}
+
+    @pytest.mark.anyio
+    async def test_ollama_failure_falls_back_to_openrouter(self) -> None:
+        """Ollama outage routes the completion to OpenRouter, flagged as a fallback."""
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock(message=MagicMock(content="Fallback GLM"))]
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 5
+
+        mock_ollama = MagicMock(spec=OllamaService)
+        mock_ollama.health_check = AsyncMock(return_value=False)
+
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            ollama_service=mock_ollama,
+            routes={TaskType.SUMMARIZE: "ollama:qwen3:8b"},
+        )
+
+        with patch.object(
+            router._openrouter_client.chat.completions, "create", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_response
+            result = await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "test"}],
+            )
+
+        assert result.provider == "openrouter"
+        assert result.fallback_used is True
+
+    def test_cost_tracker_counts_openrouter(self) -> None:
+        """CostTracker reports OpenRouter calls under their own backend key."""
+        tracker = CostTracker()
+        tracker.record(
+            RoutingResult(
+                provider="openrouter",
+                model="z-ai/glm-5.2",
+                text="x",
+                input_tokens=100,
+                output_tokens=20,
+            )
+        )
+        summary = tracker.summary()
+
+        assert summary["openrouter"]["calls"] == 1
+        assert summary["openrouter"]["input_tokens"] == 100
+        assert summary["openrouter"]["output_tokens"] == 20
+
+
+class TestProviderEnvExport:
+    """Tests for exporting provider credentials into the process environment.
+
+    Author: Leif Naess
+    """
+
+    def test_exports_openrouter_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The OpenRouter key reaches os.environ for pydantic-ai's provider."""
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        router = ModelRouter(anthropic_api_key="ant-key", openrouter_api_key="or-key")
+
+        router.export_provider_env()
+
+        assert os.environ["OPENROUTER_API_KEY"] == "or-key"
+        assert os.environ["ANTHROPIC_API_KEY"] == "ant-key"
+
+    def test_does_not_overwrite_existing_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An already-set key wins, matching the existing setdefault behaviour."""
+        monkeypatch.setenv("OPENROUTER_API_KEY", "preexisting")
+        router = ModelRouter(anthropic_api_key="", openrouter_api_key="or-key")
+
+        router.export_provider_env()
+
+        assert os.environ["OPENROUTER_API_KEY"] == "preexisting"
+
+    def test_skips_empty_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An unset key is not exported as an empty string."""
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        router = ModelRouter(anthropic_api_key="", openrouter_api_key="or-key")
+
+        router.export_provider_env()
+
+        assert "ANTHROPIC_API_KEY" not in os.environ

@@ -120,7 +120,9 @@ async def agent_query(
     try:
         response_text = await handle_message(_chat_agent, deps, payload.message)
     except Exception:
+        # `from None` — the cause is already in the log via logger.exception, and the
+        # client gets a flat 500 either way. Chaining would only widen the traceback.
         logger.exception("Error processing agent query for chat_id=%d", payload.chat_id)
-        raise HTTPException(status_code=500, detail="Agent failed to process the query")
+        raise HTTPException(status_code=500, detail="Agent failed to process the query") from None
 
     return AgentResponse(response=response_text, chat_id=payload.chat_id)

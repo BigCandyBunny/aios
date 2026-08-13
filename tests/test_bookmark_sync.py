@@ -96,7 +96,7 @@ class TestIngestBookmarks:
         provider = _FakeProvider([_bm("3"), _bm("2"), _bm("1")])  # newest first
         writer = _FakeWriter()
 
-        written = await ingest_bookmarks(session, provider, writer)
+        written = await ingest_bookmarks(session, provider, writer)  # type: ignore[arg-type]
 
         assert {b.id for b in written} == {"1", "2", "3"}
         assert writer.created == ["1", "2", "3"]  # oldest first -> natural Inbox order
@@ -123,7 +123,7 @@ class TestIngestBookmarks:
         provider = _FakeProvider([_bm("3"), _bm("2"), _bm("1")])
         writer = _FakeWriter()
 
-        written = await ingest_bookmarks(session, provider, writer)
+        written = await ingest_bookmarks(session, provider, writer)  # type: ignore[arg-type]
 
         assert {b.id for b in written} == {"3", "1"}  # 2 already synced -> skipped
         assert provider.seen_since_id == "cursor-x"  # incremental cursor forwarded
@@ -144,7 +144,7 @@ class TestIngestBookmarks:
         provider = _FakeProvider([_bm("3"), _bm("2"), _bm("1")])  # writes 1,2,3
         writer = _FlakyWriter(fail_id="2")
 
-        written = await ingest_bookmarks(session, provider, writer)
+        written = await ingest_bookmarks(session, provider, writer)  # type: ignore[arg-type]
 
         assert {b.id for b in written} == {"1", "3"}  # 2 failed; others still synced
         assert writer.created == ["1", "3"]

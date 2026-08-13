@@ -43,7 +43,7 @@ from aios.services.pdf import PdfService
 
 logger = logging.getLogger(__name__)
 
-TASK_AGENT_MODEL = "anthropic:claude-opus-4-8"
+TASK_AGENT_MODEL = "openrouter:z-ai/glm-5.2"
 MAX_TASK_DESCRIPTION_LENGTH = 2000
 
 TASK_SAFETY_INSTRUCTION = (
@@ -276,7 +276,7 @@ def _wrap_task_description(task_description: str) -> str:
 async def run_task(
     task_description: str,
     chat_id: int,
-    anthropic_api_key: str,
+    anthropic_api_key: str = "",
     budget_usd: float = 5.0,
     identity_dir: str = "identity",
     model_router: ModelRouter | None = None,
@@ -285,12 +285,14 @@ async def run_task(
 
     Author: Leif Naess
     """
-    os.environ.setdefault("ANTHROPIC_API_KEY", anthropic_api_key)
+    if anthropic_api_key:
+        os.environ.setdefault("ANTHROPIC_API_KEY", anthropic_api_key)
 
-    # Resolve model via router or default to Opus
+    # Resolve model via router, else the module default (OpenRouter GLM)
     model_name: str | None = None
-    budget_model = "claude-opus-4-8"
+    budget_model = TASK_AGENT_MODEL.split(":", 1)[1]
     if model_router is not None:
+        model_router.export_provider_env()
         model_name = model_router.get_pydantic_model_name(TaskType.TASK)
         # Extract the actual model name for budget pricing
         _, budget_model = model_router.get_route(TaskType.TASK)
