@@ -54,7 +54,7 @@ SYSTEM_PROMPT = (
 )
 
 
-def _parse_area(raw: str) -> str:
+def _parse_area(raw: str) -> str | None:
     """Parse the LLM response into a valid area name.
 
     Author: Leif Naess
@@ -63,7 +63,9 @@ def _parse_area(raw: str) -> str:
         raw: Raw LLM response text.
 
     Returns:
-        Valid area name, or 'innovation' as fallback.
+        Valid area name, or None when the response names no known area
+        (including an empty response) — the caller counts that as a failure
+        rather than filing the article under a default.
     """
     cleaned = raw.strip().lower().strip('"').strip("'")
     # Remove any markdown or prefix
@@ -79,7 +81,7 @@ def _parse_area(raw: str) -> str:
         if area in cleaned:
             return area
 
-    return "innovation"
+    return None
 
 
 def _build_prompt(article: Article) -> str:
@@ -104,7 +106,7 @@ def _build_prompt(article: Article) -> str:
 OnResultCallback = Callable[[int, str], Awaitable[None]]
 
 
-async def recategorize_article(router: ModelRouter, article: Article) -> str:
+async def recategorize_article(router: ModelRouter, article: Article) -> str | None:
     """Classify a single article into a context hub area.
 
     Author: Leif Naess
@@ -114,7 +116,7 @@ async def recategorize_article(router: ModelRouter, article: Article) -> str:
         article: Article with summarization data.
 
     Returns:
-        Area name string.
+        Area name, or None when the model named no known area.
 
     Raises:
         OllamaError: If Ollama is unavailable.
@@ -160,11 +162,16 @@ async def batch_recategorize(
     for i, article in enumerate(articles, start=1):
         try:
             area = await recategorize_article(router, article)
-            successes += 1
 
             if i % 100 == 0 or i == len(articles):
                 print(f"  [{i}/{len(articles)}] processed")
 
+            if area is None:
+                logger.warning("Article %d: model response named no area", article.id)
+                failures += 1
+                continue
+
+            successes += 1
             if on_result is not None:
                 await on_result(article.id, area)
 

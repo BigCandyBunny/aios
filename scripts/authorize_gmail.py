@@ -7,19 +7,20 @@ Usage:
 The OAuth callback hits localhost:8085, which SSH forwards from your
 Mac's browser to the VM.
 
+The token is saved through GmailService, so it is encrypted whenever
+TOKEN_ENCRYPTION_KEY is set in .env — the same key the worker decrypts with.
+An earlier version wrote plaintext regardless, which is how the worker lost
+Gmail for four weeks after the key was added.
+
 Author: Leif Naess
 """
 
-import json
 import sys
 from pathlib import Path
 
-from google_auth_oauthlib.flow import InstalledAppFlow
+from aios.config import Settings
+from aios.services.gmail import GmailService
 
-SCOPES = [
-    "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/drive.readonly",
-]
 PORT = 8085
 
 
@@ -28,8 +29,9 @@ def main() -> None:
 
     Author: Leif Naess
     """
-    client_secret_path = sys.argv[1] if len(sys.argv) > 1 else "credentials/client_secret.json"
-    token_path = sys.argv[2] if len(sys.argv) > 2 else "credentials/token.json"
+    settings = Settings()  # type: ignore[call-arg]
+    client_secret_path = sys.argv[1] if len(sys.argv) > 1 else settings.google_client_secret_path
+    token_path = sys.argv[2] if len(sys.argv) > 2 else settings.google_token_path
 
     if not Path(client_secret_path).exists():
         print(f"ERROR: {client_secret_path} not found")
@@ -39,15 +41,15 @@ def main() -> None:
     print("Make sure your SSH tunnel is active:")
     print(f"  ssh -L {PORT}:localhost:{PORT} leif@192.0.2.28\n")
 
-    flow = InstalledAppFlow.from_client_secrets_file(client_secret_path, scopes=SCOPES)
-    creds = flow.run_local_server(port=PORT, open_browser=False)
+    service = GmailService(
+        client_secret_path=client_secret_path,
+        token_path=token_path,
+        encryption_key=settings.token_encryption_key,
+    )
+    service.authorize(interactive=True, port=PORT, open_browser=False)
 
-    token_file = Path(token_path)
-    token_file.parent.mkdir(parents=True, exist_ok=True)
-    token_file.write_text(json.dumps(json.loads(creds.to_json()), indent=2))
-    token_file.chmod(0o600)
-
-    print(f"\nToken saved to {token_path}")
+    encrypted = "encrypted" if settings.token_encryption_key else "plaintext"
+    print(f"\nToken saved to {token_path} ({encrypted})")
     print("Gmail authorization complete.")
 
 

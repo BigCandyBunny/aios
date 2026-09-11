@@ -1,6 +1,6 @@
 # Sprint 001 — CI runs the gate, and the gate is a question
 
-Status: active   Updated: 2026-08-24
+Status: done   Updated: 2026-09-11
 
 ## Outcome
 
@@ -13,12 +13,12 @@ object.
 
 ## Acceptance criteria
 
-- [ ] `make check` runs `ruff format --check`, `ruff check` (no `--fix`), `pyright`, `pytest` —
+- [x] `make check` runs `ruff format --check`, `ruff check` (no `--fix`), `pyright`, `pytest` —
       and leaves the working tree byte-identical
-- [ ] `.github/workflows/ci.yml` runs `make check` and nothing that no make target reproduces
-- [ ] `make fix` exists and is the only target that edits files
-- [ ] The CI job is named `Gate`, and `main`'s required status check is `Gate`
-- [ ] A green run on the PR, then on `main`
+- [x] `.github/workflows/ci.yml` runs `make check` and nothing that no make target reproduces
+- [x] `make fix` exists and is the only target that edits files
+- [x] The CI job is named `Gate`, and `main`'s required status check is `Gate`
+- [x] A green run on the PR, then on `main`
 
 ## Scope / non-goals
 
@@ -71,3 +71,4 @@ showing `Gate` pass. `gh api repos/BigCandyBunny/aios/branches/main/protection` 
 - 2026-08-24: Collapsing two CI jobs into one is not cosmetic — it renames the required status
   checks. Sequencing matters: the new context must exist before protection can require it, so
   the protection update lands between the first green run and the merge.
+- 2026-09-11: Sprint closed. All five criteria verified live: `make check` = `fmt lint typecheck test` (check-only), `make fix` is the only mutating target, `ci.yml` has one job `Gate` running `make check`, `main` protection requires context `Gate` with `enforce_admins`, and CI is green on the branch and on `main`.

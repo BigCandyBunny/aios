@@ -9,9 +9,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from cryptography.fernet import Fernet
+from google.oauth2.credentials import Credentials
 
 from aios.services.gmail import (
     EmailMessage,
+    GmailAuthError,
     GmailService,
     _decrypt_token,
     _encrypt_token,
@@ -124,6 +126,83 @@ class TestGmailServiceCredentials:
         )
         assert service._load_credentials() is None
 
+    def test_plaintext_token_with_key_is_loaded_and_migrated(self, tmp_path: Path) -> None:
+        """A plaintext token file is still usable once a key is configured.
+
+        Regression: on .28 the token was written plaintext in June and
+        TOKEN_ENCRYPTION_KEY arrived in August. Every load then raised
+        InvalidToken and the worker fell into the interactive OAuth flow.
+        """
+        token_path = tmp_path / "token.json"
+        token_data = {
+            "token": "access",
+            "refresh_token": "refresh",
+            "client_id": "id",
+            "client_secret": "secret",
+        }
+        token_path.write_text(json.dumps(token_data))
+        key = Fernet.generate_key().decode()
+        service = GmailService(
+            client_secret_path=str(tmp_path / "client.json"),
+            token_path=str(token_path),
+            encryption_key=key,
+        )
+
+        creds = service._load_credentials()
+
+        assert creds is not None
+        assert creds.refresh_token == "refresh"
+        # File was re-saved encrypted with the configured key.
+        assert _decrypt_token(token_path.read_bytes(), key)["refresh_token"] == "refresh"
+
+    def test_migration_preserves_granted_scopes(self, tmp_path: Path) -> None:
+        """Re-encrypting must not rewrite the token's scopes to the current SCOPES list."""
+        token_path = tmp_path / "token.json"
+        token_data = {
+            "token": "access",
+            "refresh_token": "refresh",
+            "client_id": "id",
+            "client_secret": "secret",
+            "scopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+        }
+        token_path.write_text(json.dumps(token_data))
+        key = Fernet.generate_key().decode()
+        service = GmailService(
+            client_secret_path=str(tmp_path / "client.json"),
+            token_path=str(token_path),
+            encryption_key=key,
+        )
+
+        assert service._load_credentials() is not None
+
+        assert _decrypt_token(token_path.read_bytes(), key) == token_data
+
+    def test_plaintext_token_still_loads_when_file_is_read_only(self, tmp_path: Path) -> None:
+        """The app container mounts credentials read-only: migration failure is a warning."""
+        token_path = tmp_path / "token.json"
+        token_data = {
+            "token": "access",
+            "refresh_token": "refresh",
+            "client_id": "id",
+            "client_secret": "secret",
+        }
+        token_path.write_text(json.dumps(token_data))
+        service = GmailService(
+            client_secret_path=str(tmp_path / "client.json"),
+            token_path=str(token_path),
+            encryption_key=Fernet.generate_key().decode(),
+        )
+
+        token_path.chmod(0o444)
+        try:
+            creds = service._load_credentials()
+        finally:
+            token_path.chmod(0o600)
+
+        assert creds is not None
+        assert creds.refresh_token == "refresh"
+        assert json.loads(token_path.read_text()) == token_data
+
     def test_authorize_raises_when_no_client_secret(self, tmp_path: Path) -> None:
         """authorize() raises when client secret file is missing."""
         service = GmailService(
@@ -132,7 +211,42 @@ class TestGmailServiceCredentials:
         )
 
         with pytest.raises(FileNotFoundError, match="client secret"):
+            service.authorize(interactive=True)
+
+    @patch("aios.services.gmail.InstalledAppFlow")
+    def test_authorize_non_interactive_never_opens_browser(
+        self, mock_flow: MagicMock, tmp_path: Path
+    ) -> None:
+        """Without a usable token, a worker gets GmailAuthError, not a browser flow."""
+        (tmp_path / "client.json").write_text("{}")
+        service = GmailService(
+            client_secret_path=str(tmp_path / "client.json"),
+            token_path=str(tmp_path / "token.json"),
+        )
+
+        with pytest.raises(GmailAuthError, match="authorize_gmail"):
             service.authorize()
+
+        mock_flow.from_client_secrets_file.assert_not_called()
+
+    @patch("aios.services.gmail.InstalledAppFlow")
+    def test_authorize_interactive_runs_flow_and_saves(
+        self, mock_flow: MagicMock, tmp_path: Path
+    ) -> None:
+        """interactive=True runs the OAuth flow and persists the result."""
+        (tmp_path / "client.json").write_text("{}")
+        token_path = tmp_path / "token.json"
+        new_creds = Credentials(token="access", refresh_token="refresh")
+        mock_flow.from_client_secrets_file.return_value.run_local_server.return_value = new_creds
+        service = GmailService(
+            client_secret_path=str(tmp_path / "client.json"),
+            token_path=str(token_path),
+        )
+
+        creds = service.authorize(interactive=True)
+
+        assert creds is new_creds
+        assert json.loads(token_path.read_text())["refresh_token"] == "refresh"
 
 
 class TestGmailFetchUnread:

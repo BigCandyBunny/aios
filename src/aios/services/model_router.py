@@ -69,6 +69,7 @@ class RoutingResult:
     input_tokens: int = 0
     output_tokens: int = 0
     fallback_used: bool = False
+    finish_reason: str = ""
 
 
 @dataclass
@@ -376,7 +377,9 @@ class ModelRouter:
             fb_provider, fb_model = self._fallback_route(task_type)
             logger.info("Ollama unavailable for %s, falling back to %s", task_type, fb_provider)
             if fb_provider == "openrouter":
-                result = await self._call_openrouter(fb_model, messages, system, max_tokens)
+                result = await self._call_openrouter(
+                    fb_model, messages, system, max_tokens, think=think
+                )
             else:
                 result = await self._call_claude(fb_model, messages, system, max_tokens)
             result.fallback_used = True
@@ -384,7 +387,7 @@ class ModelRouter:
             return result
 
         if provider == "openrouter":
-            result = await self._call_openrouter(model, messages, system, max_tokens)
+            result = await self._call_openrouter(model, messages, system, max_tokens, think=think)
             self._cost_tracker.record(result)
             return result
 
@@ -495,8 +498,14 @@ class ModelRouter:
         messages: list[dict[str, str]],
         system: str,
         max_tokens: int,
+        *,
+        think: bool = True,
     ) -> RoutingResult:
         """Call OpenRouter via its OpenAI-compatible chat completions endpoint.
+
+        ``think=False`` sends OpenRouter's ``reasoning.enabled=false``. Without
+        it a reasoning model such as GLM 5.2 can spend the whole ``max_tokens``
+        budget thinking and return empty content with ``finish_reason=length``.
 
         Author: Leif Naess
         """
@@ -505,22 +514,57 @@ class ModelRouter:
             api_messages.append({"role": "system", "content": system})
         api_messages.extend({"role": m["role"], "content": m["content"]} for m in messages)
 
+        kwargs: dict[str, object] = {}
+        if not think:
+            kwargs["extra_body"] = {"reasoning": {"enabled": False}}
+
         response = await self._openrouter_client.chat.completions.create(
             model=model,
             max_tokens=max_tokens,
             messages=api_messages,  # type: ignore[arg-type]
+            **kwargs,  # type: ignore[arg-type]
         )
 
-        text = (response.choices[0].message.content or "") if response.choices else ""
+        choice = response.choices[0] if response.choices else None
+        text = (choice.message.content or "") if choice else ""
+        finish_reason = str(choice.finish_reason or "") if choice else "no_choices"
         usage = response.usage
+        output_tokens = usage.completion_tokens if usage else 0
+
+        if not text.strip():
+            logger.warning(
+                "OpenRouter %s returned empty content: finish_reason=%s completion_tokens=%d",
+                model,
+                finish_reason,
+                output_tokens,
+            )
 
         return RoutingResult(
             provider="openrouter",
             model=model,
             text=text,
             input_tokens=usage.prompt_tokens if usage else 0,
-            output_tokens=usage.completion_tokens if usage else 0,
+            output_tokens=output_tokens,
+            finish_reason=finish_reason,
         )
+
+    async def aclose(self) -> None:
+        """Close the async HTTP clients inside the running event loop.
+
+        Celery tasks run each call in a fresh ``asyncio.run``; a client left
+        open is closed at garbage collection on a loop that no longer exists
+        and logs ``RuntimeError: Event loop is closed`` instead.
+
+        Author: Leif Naess
+        """
+        await self._openrouter_client.close()
+        await self._anthropic_client.close()
+
+    async def __aenter__(self) -> "ModelRouter":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
 
 
 def classify_complexity(message: str) -> TaskType:

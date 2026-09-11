@@ -24,6 +24,8 @@ def summarize_pending(self: object) -> dict[str, object]:
 
     Author: Leif Naess
     """
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
     from aios.config import Settings
     from aios.database import create_engine, create_session_factory
     from aios.models.article import SummarizeStatus
@@ -39,11 +41,20 @@ def summarize_pending(self: object) -> dict[str, object]:
     from aios.services.ollama import OllamaError
 
     settings = Settings()  # type: ignore[call-arg]
-    engine = create_engine(settings.database_url)
-    session_factory = create_session_factory(engine)
-    router = ModelRouter.from_settings(settings)
 
     async def _run() -> dict[str, object]:
+        # Built inside the loop so their HTTP clients can be closed on it.
+        engine = create_engine(settings.database_url)
+        session_factory = create_session_factory(engine)
+        try:
+            async with ModelRouter.from_settings(settings) as router:
+                return await _summarize(session_factory, router)
+        finally:
+            await engine.dispose()
+
+    async def _summarize(
+        session_factory: async_sessionmaker[AsyncSession], router: ModelRouter
+    ) -> dict[str, object]:
         total_success = 0
         total_fail = 0
 
@@ -87,7 +98,6 @@ def summarize_pending(self: object) -> dict[str, object]:
                 "failed": total_fail,
             }
 
-        await engine.dispose()
         return {
             "success": True,
             "summarized": total_success,

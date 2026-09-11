@@ -24,14 +24,17 @@ def run_task_agent(self: object, task_description: str, chat_id: int) -> dict[st
 
     settings = Settings()  # type: ignore[call-arg]
 
-    result_text = asyncio.run(
-        run_task(
-            task_description=task_description,
-            chat_id=chat_id,
-            anthropic_api_key=settings.anthropic_api_key,
-            model_router=ModelRouter.from_settings(settings),
-        )
-    )
+    async def _run() -> str:
+        # The router is built and closed inside the loop that uses it.
+        async with ModelRouter.from_settings(settings) as router:
+            return await run_task(
+                task_description=task_description,
+                chat_id=chat_id,
+                anthropic_api_key=settings.anthropic_api_key,
+                model_router=router,
+            )
+
+    result_text = asyncio.run(_run())
 
     # Send result back via Telegram
     telegram = TelegramService(

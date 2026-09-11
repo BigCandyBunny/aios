@@ -211,6 +211,7 @@ async def cmd_summarize(settings: Settings, args: argparse.Namespace) -> None:
 
         print(f"\nSummarization complete: {total_success} OK, {total_fail} failed")
     finally:
+        await router.aclose()
         await engine.dispose()
 
 
@@ -289,6 +290,7 @@ async def cmd_recategorize(settings: Settings, args: argparse.Namespace) -> None
 
         print(f"\nRecategorization complete: {total_success} OK, {total_fail} failed")
     finally:
+        await router.aclose()
         await engine.dispose()
 
 

@@ -6,7 +6,21 @@ Author: Leif Naess
 import pytest
 
 from aios.config import Settings
+from aios.services.gmail import GmailAuthError
 from aios.worker.celery_app import create_celery_app
+from aios.worker.tasks.gmail import check_gmail
+
+
+class TestCheckGmailRetries:
+    """An unusable token is a configuration error, not a transient one.
+
+    Author: Leif Naess
+    """
+
+    def test_auth_error_is_not_autoretried(self) -> None:
+        """Three retries of GmailAuthError were pure log noise."""
+        assert GmailAuthError in check_gmail.dont_autoretry_for  # type: ignore[attr-defined]
+        assert Exception in check_gmail.autoretry_for  # type: ignore[attr-defined]
 
 
 class TestCeleryApp:

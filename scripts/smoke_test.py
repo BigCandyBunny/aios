@@ -126,7 +126,7 @@ async def test_gmail_pipeline(settings: Settings, chat_id: int) -> bool:
     Author: Leif Naess
     """
     from aios.services.claude import ClaudeService
-    from aios.services.gmail import GmailService
+    from aios.services.gmail import GmailAuthError, GmailService
     from aios.services.telegram import TelegramService
 
     logger.info("")
@@ -142,7 +142,7 @@ async def test_gmail_pipeline(settings: Settings, chat_id: int) -> bool:
 
     try:
         emails = gmail.fetch_unread(max_results=3)
-    except FileNotFoundError:
+    except (FileNotFoundError, GmailAuthError):
         logger.error("Gmail credentials not found — run: uv run python scripts/authorize_gmail.py")
         return False
     except Exception:

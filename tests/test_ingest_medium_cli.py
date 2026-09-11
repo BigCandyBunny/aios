@@ -77,7 +77,9 @@ def _wire(cli: ModuleType, monkeypatch: pytest.MonkeyPatch, articles: list[Magic
     engine.dispose = AsyncMock()
     monkeypatch.setattr(cli, "create_engine", lambda _url: engine)
     monkeypatch.setattr(cli, "create_session_factory", lambda _engine: _FakeSession)
-    monkeypatch.setattr(cli.ModelRouter, "from_settings", MagicMock(return_value=MagicMock()))
+    router = MagicMock()
+    router.aclose = AsyncMock()
+    monkeypatch.setattr(cli.ModelRouter, "from_settings", MagicMock(return_value=router))
 
     pending = [articles, []]  # second call drains the loop
     monkeypatch.setattr(

@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 from cryptography.fernet import Fernet
 
+from aios.services.gmail import is_plaintext_token
 from aios.services.twitter import Bookmark
 
 logger = logging.getLogger(__name__)
@@ -228,12 +229,24 @@ class XApiProvider:
             return None
         try:
             raw = self._token_path.read_bytes()
-            if self._encryption_key:
+            if self._encryption_key and not is_plaintext_token(raw):
                 return _decrypt_token(raw, self._encryption_key)
-            return json.loads(raw)
+            token = json.loads(raw)
         except Exception:
             logger.exception("Failed to load X token from %s", self._token_path)
             return None
+
+        if self._encryption_key:
+            logger.warning(
+                "Token at %s is plaintext but an encryption key is configured; "
+                "re-saving it encrypted",
+                self._token_path,
+            )
+            try:
+                self._save_token(token)
+            except OSError:
+                logger.exception("Could not re-save %s encrypted", self._token_path)
+        return token
 
     def _save_token(self, token: dict) -> None:
         """Persist the OAuth2 token (encrypted if a key is configured)."""

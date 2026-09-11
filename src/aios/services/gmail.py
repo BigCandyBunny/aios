@@ -62,6 +62,25 @@ def _decrypt_token(encrypted: bytes, encryption_key: str) -> dict[str, object]:
     return json.loads(fernet.decrypt(encrypted))  # type: ignore[no-any-return]
 
 
+def is_plaintext_token(raw: bytes) -> bool:
+    """True when a token file is unencrypted JSON rather than a Fernet token.
+
+    A Fernet token is urlsafe base64 and always starts with ``gAAAA``; JSON
+    written by an older run (or by ``scripts/authorize_gmail.py`` before it
+    honoured the key) starts with ``{``.
+
+    Author: Leif Naess
+    """
+    return raw.lstrip().startswith(b"{")
+
+
+class GmailAuthError(Exception):
+    """No usable Gmail credentials and the caller cannot run the OAuth flow.
+
+    Author: Leif Naess
+    """
+
+
 class GmailService:
     """Gmail API client with OAuth2 credential management.
 
@@ -89,14 +108,32 @@ class GmailService:
 
         try:
             raw = self._token_path.read_bytes()
-            if self._encryption_key:
+            migrate = bool(self._encryption_key) and is_plaintext_token(raw)
+            if self._encryption_key and not migrate:
                 token_data = _decrypt_token(raw, self._encryption_key)
             else:
                 token_data = json.loads(raw)
-            return Credentials.from_authorized_user_info(token_data, SCOPES)
+            creds = Credentials.from_authorized_user_info(token_data, SCOPES)
         except Exception:
             logger.exception("Failed to load Gmail credentials from %s", self._token_path)
             return None
+
+        if migrate:
+            logger.warning(
+                "Token at %s is plaintext but an encryption key is configured; "
+                "re-saving it encrypted",
+                self._token_path,
+            )
+            try:
+                # Re-encrypt the bytes as granted, not ``creds`` — saving the
+                # object would rewrite ``scopes`` to whatever SCOPES is today.
+                self._token_path.write_bytes(_encrypt_token(token_data, self._encryption_key))
+                self._token_path.chmod(0o600)
+            except OSError:
+                # The app container mounts credentials read-only; the worker's
+                # next load will migrate it. The token itself is still usable.
+                logger.exception("Could not re-save %s encrypted", self._token_path)
+        return creds
 
     def _save_credentials(self, creds: Credentials) -> None:
         """Save credentials to token file, encrypted if key is configured.
@@ -112,10 +149,29 @@ class GmailService:
             self._token_path.write_text(json.dumps(token_data))
         self._token_path.chmod(0o600)
 
-    def authorize(self) -> Credentials:
-        """Get valid credentials, refreshing or running OAuth flow as needed.
+    def authorize(
+        self,
+        *,
+        interactive: bool = False,
+        port: int = 0,
+        open_browser: bool = True,
+    ) -> Credentials:
+        """Get valid credentials, refreshing or running the OAuth flow as needed.
+
+        The browser-based OAuth flow only runs when ``interactive`` is True.
+        Workers call this with the default and get ``GmailAuthError`` instead
+        of a ``webbrowser`` crash when the stored token is unusable.
 
         Author: Leif Naess
+
+        Args:
+            interactive: Allow the local-server OAuth consent flow.
+            port: Local callback port for the flow (0 = ephemeral).
+            open_browser: Whether the flow should try to open a browser itself.
+
+        Raises:
+            GmailAuthError: No usable token and ``interactive`` is False.
+            FileNotFoundError: Client secret missing when a flow is needed.
         """
         creds = self._load_credentials()
 
@@ -132,6 +188,12 @@ class GmailService:
             except Exception:
                 logger.exception("Failed to refresh Gmail token")
 
+        if not interactive:
+            raise GmailAuthError(
+                f"No usable Gmail credentials at {self._token_path}. "
+                "Run scripts/authorize_gmail.py on the host (see its docstring)."
+            )
+
         if not self._client_secret_path.exists():
             raise FileNotFoundError(
                 f"Gmail client secret not found at {self._client_secret_path}. "
@@ -139,7 +201,7 @@ class GmailService:
             )
 
         flow = InstalledAppFlow.from_client_secrets_file(str(self._client_secret_path), SCOPES)
-        new_creds = flow.run_local_server(port=0)
+        new_creds = flow.run_local_server(port=port, open_browser=open_browser)
         if not isinstance(new_creds, Credentials):
             raise TypeError(f"Unexpected credential type: {type(new_creds)}")
         self._save_credentials(new_creds)

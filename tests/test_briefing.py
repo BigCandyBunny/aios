@@ -136,6 +136,43 @@ class TestGetRecentArticleStats:
         stats = await get_recent_article_stats(session, since)
         assert stats == ArticleStats(0, 0, 0, 0)
 
+    @pytest.mark.anyio
+    async def test_failed_counts_only_the_period(self, session: AsyncSession) -> None:
+        """Failures older than ``since`` are not reported again every day.
+
+        Regression: nine Medium download failures from April appeared in every
+        briefing as ``Pipeline: N failed``.
+        """
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=24)
+        recent_fail = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://example.com/recent-fail",
+            url_hash="hash_recent_fail",
+            title="Recent fail",
+            slug="recent-fail",
+            download_status=DownloadStatus.COMPLETED,
+            summarize_status=SummarizeStatus.FAILED,
+            created_at=now - timedelta(days=3),
+            updated_at=now - timedelta(hours=2),
+        )
+        old_fail = Article(
+            source=ArticleSource.MEDIUM,
+            source_url="https://example.com/old-fail",
+            url_hash="hash_old_fail",
+            title="Old fail",
+            slug="old-fail",
+            download_status=DownloadStatus.FAILED,
+            summarize_status=SummarizeStatus.PENDING,
+            created_at=now - timedelta(days=30),
+            updated_at=now - timedelta(days=30),
+        )
+        session.add_all([recent_fail, old_fail])
+        await session.commit()
+
+        stats = await get_recent_article_stats(session, since)
+        assert stats.failed == 1
+
 
 class TestGetRecentEmailActivity:
     """Tests for email activity gathering.

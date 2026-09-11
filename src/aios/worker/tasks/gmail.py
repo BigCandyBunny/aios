@@ -3,8 +3,8 @@
 Fetches unread Gmail and records newly-seen messages in processed_emails.
 Notification is intentionally NOT sent here — email is surfaced once per day
 by the daily briefing (aios.worker.tasks.briefing). This task runs every
-GMAIL_CHECK_INTERVAL_SECONDS purely to capture mail (with de-dup) before the
-user reads or archives it.
+GMAIL_CHECK_INTERVAL_SECONDS (once a day in production) purely to capture
+mail (with de-dup) before the user reads or archives it.
 
 Author: Leif Naess
 """
@@ -14,6 +14,8 @@ import logging
 
 from celery import shared_task
 
+from aios.services.gmail import GmailAuthError
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,6 +23,7 @@ logger = logging.getLogger(__name__)
     name="aios.worker.tasks.gmail.check_gmail",
     bind=True,
     autoretry_for=(Exception,),
+    dont_autoretry_for=(GmailAuthError,),
     max_retries=3,
     retry_backoff=True,
 )

@@ -153,8 +153,9 @@ async def get_recent_article_stats(session: AsyncSession, since: datetime) -> Ar
     synced = (await session.execute(synced_stmt)).scalar_one()
 
     failed_stmt = select(func.count(Article.id)).where(
+        Article.updated_at >= since,
         (Article.download_status == DownloadStatus.FAILED)
-        | (Article.summarize_status == SummarizeStatus.FAILED)
+        | (Article.summarize_status == SummarizeStatus.FAILED),
     )
     failed = (await session.execute(failed_stmt)).scalar_one()
 

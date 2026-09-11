@@ -85,9 +85,9 @@ def send_daily_briefing(self: object) -> dict[str, object]:
         email_summary = ""
         if email_stats.entries:
             try:
-                router = ModelRouter.from_settings(settings)
-                claude = ClaudeService(api_key=settings.anthropic_api_key, router=router)
-                email_summary = await summarize_email_entries(claude, email_stats.entries)
+                async with ModelRouter.from_settings(settings) as router:
+                    claude = ClaudeService(api_key=settings.anthropic_api_key, router=router)
+                    email_summary = await summarize_email_entries(claude, email_stats.entries)
             except Exception:
                 logger.exception("Failed to generate daily email summary")
 

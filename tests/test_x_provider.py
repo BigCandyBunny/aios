@@ -200,6 +200,38 @@ class TestTokenStorage:
 
         assert loaded == token
 
+    def test_plaintext_token_with_key_is_loaded_and_migrated(self, tmp_path) -> None:
+        """A token written before a key was configured is loaded and re-encrypted."""
+        import json
+
+        from cryptography.fernet import Fernet
+
+        from aios.services.x_provider import _decrypt_token
+
+        key = Fernet.generate_key().decode()
+        provider = _provider(tmp_path, encryption_key=key)
+        token = {"access_token": "a", "refresh_token": "r", "expires_at": 123.0}
+        provider._token_path.write_text(json.dumps(token))
+
+        loaded = provider._load_token()
+
+        assert loaded == token
+        assert _decrypt_token(provider._token_path.read_bytes(), key) == token
+
+    def test_plaintext_token_still_loads_when_save_fails(self, tmp_path) -> None:
+        """A read-only credentials mount must not turn a readable token into None."""
+        import json
+        from unittest.mock import patch
+
+        from cryptography.fernet import Fernet
+
+        provider = _provider(tmp_path, encryption_key=Fernet.generate_key().decode())
+        token = {"access_token": "a", "refresh_token": "r", "expires_at": 123.0}
+        provider._token_path.write_text(json.dumps(token))
+
+        with patch.object(provider, "_save_token", side_effect=OSError("read-only")):
+            assert provider._load_token() == token
+
     def test_load_returns_none_when_absent(self, tmp_path) -> None:
         """Missing token file yields None (triggers first-time authorize)."""
         assert _provider(tmp_path)._load_token() is None

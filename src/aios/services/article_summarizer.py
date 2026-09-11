@@ -290,6 +290,18 @@ async def summarize_article(
     Raises:
         OllamaError: If Ollama is unavailable and fallback is disabled.
     """
+    if not raw_markdown.strip():
+        return SummarizationResult(
+            header=title or "Untitled",
+            abstract_line1="",
+            abstract_line2="",
+            abstract_line3="",
+            primary_tag="other",
+            raw_response="",
+            success=False,
+            error="empty article body",
+        )
+
     user_prompt = build_user_prompt(title, raw_markdown, expanded=expanded)
     messages = [{"role": "user", "content": user_prompt}]
 

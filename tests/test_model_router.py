@@ -472,6 +472,101 @@ class TestOpenRouterProvider:
         assert kwargs["messages"][0] == {"role": "system", "content": "Be brief."}
 
     @pytest.mark.anyio
+    async def test_think_false_disables_openrouter_reasoning(self) -> None:
+        """think=False must reach OpenRouter, not only Ollama.
+
+        Regression: GLM 5.2 spent the whole max_tokens budget reasoning and
+        returned empty content with finish_reason=length.
+        """
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock(message=MagicMock(content="ok"), finish_reason="stop")]
+        mock_response.usage.prompt_tokens = 1
+        mock_response.usage.completion_tokens = 1
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            routes={TaskType.SUMMARIZE: "openrouter:z-ai/glm-5.2"},
+        )
+
+        with patch.object(
+            router._openrouter_client.chat.completions, "create", new_callable=AsyncMock
+        ) as mock_create:
+            mock_create.return_value = mock_response
+            await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "x"}],
+                think=False,
+            )
+            assert mock_create.await_args is not None
+            assert mock_create.await_args.kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+
+            await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "x"}],
+                think=True,
+            )
+            assert mock_create.await_args is not None
+            assert "extra_body" not in mock_create.await_args.kwargs
+
+    @pytest.mark.anyio
+    async def test_empty_openrouter_content_is_flagged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Empty content is recorded with its finish_reason and warned about."""
+        mock_response = MagicMock()
+        mock_response.choices = [
+            MagicMock(message=MagicMock(content=None), finish_reason="length")
+        ]
+        mock_response.usage.prompt_tokens = 10
+        mock_response.usage.completion_tokens = 300
+        router = ModelRouter(
+            anthropic_api_key="",
+            openrouter_api_key="test-or-key",
+            routes={TaskType.SUMMARIZE: "openrouter:z-ai/glm-5.2"},
+        )
+
+        with (
+            patch.object(
+                router._openrouter_client.chat.completions, "create", new_callable=AsyncMock
+            ) as mock_create,
+            caplog.at_level("WARNING", logger="aios.services.model_router"),
+        ):
+            mock_create.return_value = mock_response
+            result = await router.complete(
+                task_type=TaskType.SUMMARIZE,
+                messages=[{"role": "user", "content": "x"}],
+            )
+
+        assert result.text == ""
+        assert result.finish_reason == "length"
+        assert any("finish_reason=length" in r.message for r in caplog.records)
+
+    @pytest.mark.anyio
+    async def test_aclose_closes_both_clients(self) -> None:
+        """aclose() shuts the OpenAI and Anthropic async clients inside the loop."""
+        router = ModelRouter(anthropic_api_key="k", openrouter_api_key="k")
+        with (
+            patch.object(router._openrouter_client, "close", new_callable=AsyncMock) as or_close,
+            patch.object(router._anthropic_client, "close", new_callable=AsyncMock) as an_close,
+        ):
+            await router.aclose()
+        or_close.assert_awaited_once()
+        an_close.assert_awaited_once()
+
+    @pytest.mark.anyio
+    async def test_async_context_manager_closes_on_exit(self) -> None:
+        """``async with ModelRouter(...)`` closes the clients, even on error."""
+        router = ModelRouter(anthropic_api_key="k", openrouter_api_key="k")
+        with (
+            patch.object(router, "aclose", new_callable=AsyncMock) as aclose,
+            pytest.raises(RuntimeError),
+        ):
+            async with router as entered:
+                assert entered is router
+                raise RuntimeError("boom")
+        aclose.assert_awaited_once()
+
+    @pytest.mark.anyio
     async def test_ollama_failure_falls_back_to_openrouter(self) -> None:
         """Ollama outage routes the completion to OpenRouter, flagged as a fallback."""
         mock_response = MagicMock()

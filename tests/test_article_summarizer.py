@@ -316,6 +316,25 @@ class TestSummarizeArticleExpanded:
         assert "<expanded-summary>no</expanded-summary>" in sent
 
 
+class TestSummarizeArticleEmptyBody:
+    """An article with no body never reaches the model.
+
+    Author: Leif Naess
+    """
+
+    @pytest.mark.anyio
+    async def test_empty_body_fails_without_llm_call(self) -> None:
+        """Notion pages with an empty body were sent to GLM and failed as 0 lines."""
+        router = MagicMock()
+        router.complete = AsyncMock()
+
+        result = await summarize_article(router, "Empty page", "  \n ")
+
+        assert result.success is False
+        assert result.error == "empty article body"
+        router.complete.assert_not_awaited()
+
+
 class TestBatchSummarizeExpanded:
     """Tests that batch_summarize routes per-article ``expanded`` flags to the router.
 

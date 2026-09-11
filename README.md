@@ -39,6 +39,12 @@ ssh -L 8085:localhost:8085 user@server-ip
 uv run python scripts/authorize_gmail.py
 ```
 
+The token is written to `GOOGLE_TOKEN_PATH` through `GmailService`, so it is encrypted whenever
+`TOKEN_ENCRYPTION_KEY` is set — the same key the worker decrypts with. A plaintext token left
+over from before the key was set is migrated in place on the worker's next load. Workers never
+run the browser flow themselves: with no usable token they fail with `GmailAuthError` naming
+this script.
+
 ### Running the Full Stack
 
 ```bash

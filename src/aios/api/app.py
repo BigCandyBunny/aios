@@ -69,6 +69,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     yield
 
+    await app.state.model_router.aclose()
+    logger.info("Model router closed")
     await redis.aclose()
     logger.info("Redis client closed")
     await engine.dispose()
