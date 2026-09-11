@@ -20,6 +20,7 @@ import logging
 
 import httpx
 
+from aios.services.notion_auth import raise_for_notion_auth
 from aios.services.twitter import Bookmark
 
 logger = logging.getLogger(__name__)
@@ -191,6 +192,7 @@ class NotionWriter:
                     logger.error(
                         "Notion POST /pages %s: %s", response.status_code, response.text[:500]
                     )
+                raise_for_notion_auth(response)
                 response.raise_for_status()
                 return response.json()
 

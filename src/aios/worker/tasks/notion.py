@@ -8,12 +8,16 @@ import logging
 
 from celery import shared_task
 
+from aios.services.notion_auth import NotionAuthError
+from aios.worker.alerting import alert_auth_failure
+
 logger = logging.getLogger(__name__)
 
 
 @shared_task(
     name="aios.worker.tasks.notion.sync_notion_pages",
     bind=True,
+    dont_autoretry_for=(NotionAuthError,),
     max_retries=1,
 )
 def sync_notion_pages(self: object) -> dict[str, object]:
@@ -46,10 +50,15 @@ def sync_notion_pages(self: object) -> dict[str, object]:
     )
 
     async def _run() -> dict[str, object]:
-        async with session_factory() as session:
-            counts = await service.sync_all(session)
-
-        await engine.dispose()
+        try:
+            async with session_factory() as session:
+                counts = await service.sync_all(session)
+        finally:
+            await engine.dispose()
         return {"success": True, **counts}
 
-    return asyncio.run(_run())
+    try:
+        return asyncio.run(_run())
+    except NotionAuthError as exc:
+        alert_auth_failure(settings, "aios.worker.tasks.notion.sync_notion_pages", str(exc))
+        raise

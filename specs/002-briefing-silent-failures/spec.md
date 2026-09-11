@@ -25,18 +25,19 @@ named error instead of trying to open a browser.
       `Event loop is closed` in the worker log)
 - [ ] Deployed on `.28`: `gmail-check` and `google-drive-sync` succeed; the 11 reset articles
       summarize; briefing #148+ shows period-scoped counts
-- [ ] A task that cannot authenticate (`GmailAuthError`, `XAuthError`) sends one Telegram alert
+- [x] A task that cannot authenticate (`GmailAuthError`, `XAuthError`) sends one Telegram alert
       per task per day to every allowed user, then fails without autoretry
+- [ ] A rejected Notion token (401/403) raises `NotionAuthError` from both the sync reader and
+      the Inbox writer, escapes the per-database and per-bookmark isolation, and is alerted
+      from `sync_notion_pages` and `sync_bookmarks`
 
 ## Scope / non-goals
 
 - In: `services/gmail.py`, `services/x_provider.py`, `services/model_router.py`,
   `services/briefing.py`, `worker/tasks/{gmail,articles}.py`, `scripts/authorize_gmail.py`.
 - In (added 2026-09-11): wiring `AlertService` to task auth failures.
-- Out: auth alerts for the Notion sync, articles, briefing and agent tasks — a revoked
-  `NOTION_API_KEY` still surfaces only as a generic `HTTPStatusError` in the log (same class,
-  next sprint); the nine April Medium download
-  failures (real, old, left as they are); moving `.28` from `ci/one-gate-command` to `main`
+- Out: auth alerts for the articles, briefing and agent tasks (model-provider keys); the nine
+  April Medium download failures (real, old, left as they are); moving `.28` from `ci/one-gate-command` to `main`
   happens as part of the deploy, not as code.
 
 ## Approach
@@ -55,7 +56,7 @@ summarizer fault on `.28` against article 10137: `max_tokens=500` → `finish_re
 - [x] articles.py: skip empty bodies, router inside the loop, `finally` cleanup
 - [x] briefing.py: `since` on failed count
 - [x] PR #12, merge, deploy on `.28`, reset the 11 articles, verify manual runs
-- [ ] alerting.py + AlertService.auth_failure, wired into gmail / google_drive / twitter tasks
+- [x] alerting.py + AlertService.auth_failure, wired into gmail / google_drive / twitter tasks
 - [ ] Verify briefing #148 (2026-09-12 05:30 UTC)
 
 ## Verification
@@ -115,3 +116,23 @@ briefing #148 `Pipeline` count ≤ the period's failures.
   failed delivery releases the gate. Also, `XAuthError` only covered a never-authorized bot; a
   revoked refresh token (`OAuth2Error`) and a 401/403 from the API — the realistic outage shapes
   — now raise it too, and an unreadable token file is no longer reported as an absent one.
+- 2026-09-11: PR #13 merged and deployed on `.28` (30a99ce). Real-run probe from the worker
+  with the genuine Gmail error text: `alert_auth_failure` → `True` (Telegram accepted the
+  escaped message), immediate repeat → `False` (Redis day gate). Remaining criterion is
+  briefing #148.
+- 2026-09-11: Notion pulled in too. Its failure shape was worse than Gmail's: `sync_all` caught
+  `HTTPStatusError` per database and counted a 401 as `failed: 1` inside `success: True`, and
+  `ingest_bookmarks` isolated the same 401 per bookmark as "a bad bookmark, retry next cycle".
+  A dead integration token would have produced a green task result every hour. `NotionAuthError`
+  is raised before `raise_for_status` in both HTTP call sites and re-raised through both
+  isolation layers.
+- 2026-09-11: Third adversary review (NO-GO, fixed): Notion has three egress paths, not two.
+  Page markdown goes through `notion2md` → `notion_client`, whose 401 is an `APIResponseError`,
+  not an `httpx.HTTPStatusError`, and landed in `_sync_database`'s per-page `except Exception`
+  as `failed: N` inside `success: True`. Worse, notion2md's client is a process-wide singleton
+  pinned to the first token it saw, so after a key rotation without a worker restart the query
+  path (new key) succeeds while every page export (old key) 401s — forever, green. Now
+  translated to `NotionAuthError` and re-raised through the per-page isolation. The review also
+  showed both `raise_for_notion_auth` call sites could be deleted with the suite staying green;
+  each now has a wire-level test driving a real 401 through `httpx.MockTransport`. The bookmark
+  task alerts X and Notion failures under separate day-gate keys.

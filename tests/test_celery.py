@@ -9,10 +9,12 @@ import pytest
 
 from aios.config import Settings
 from aios.services.gmail import GmailAuthError
+from aios.services.notion_auth import NotionAuthError
 from aios.services.x_provider import XAuthError
 from aios.worker.celery_app import create_celery_app
 from aios.worker.tasks.gmail import check_gmail
 from aios.worker.tasks.google_drive import sync_google_drive
+from aios.worker.tasks.notion import sync_notion_pages
 from aios.worker.tasks.twitter import sync_bookmarks
 
 
@@ -28,8 +30,13 @@ class TestAuthErrorsAreNotRetried:
         assert Exception in check_gmail.autoretry_for  # type: ignore[attr-defined]
 
     def test_x_auth_error_is_not_autoretried(self) -> None:
-        """Same shape for the X bookmark sync."""
+        """Same shape for the X bookmark sync, for both credentials it uses."""
         assert XAuthError in sync_bookmarks.dont_autoretry_for  # type: ignore[attr-defined]
+        assert NotionAuthError in sync_bookmarks.dont_autoretry_for  # type: ignore[attr-defined]
+
+    def test_notion_auth_error_is_not_autoretried(self) -> None:
+        """The Notion sync must not grow an autoretry that a dead token would trip."""
+        assert NotionAuthError in sync_notion_pages.dont_autoretry_for  # type: ignore[attr-defined]
 
 
 class TestAuthFailuresAlert:
@@ -73,6 +80,51 @@ class TestAuthFailuresAlert:
         alert.assert_called_once()
         assert alert.call_args.args[1] == "aios.worker.tasks.gmail.check_gmail"
 
+    def test_notion_sync_alerts_then_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """NotionAuthError from the Notion sync is alerted the same way."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "testpw")
+        monkeypatch.setenv("NOTION_API_KEY", "revoked")
+        monkeypatch.setenv("NOTION_DATABASE_ID", "db-1")
+        with (
+            patch(
+                "aios.services.notion_sync.NotionSyncService.sync_all",
+                side_effect=NotionAuthError("401"),
+            ),
+            patch("aios.worker.tasks.notion.alert_auth_failure") as alert,
+            pytest.raises(NotionAuthError),
+        ):
+            sync_notion_pages()
+
+        alert.assert_called_once()
+        assert alert.call_args.args[1] == "aios.worker.tasks.notion.sync_notion_pages"
+
+    def test_bookmark_sync_alerts_on_notion_auth_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A revoked Notion key in the bookmark sync is alerted under that task's name."""
+        monkeypatch.setenv("POSTGRES_PASSWORD", "testpw")
+        for key in (
+            "TWITTER_CLIENT_ID",
+            "TWITTER_CLIENT_SECRET",
+            "TWITTER_USER_ID",
+            "NOTION_API_KEY",
+            "NOTION_INBOX_DATABASE_ID",
+        ):
+            monkeypatch.setenv(key, "x")
+        monkeypatch.setenv("TWITTER_PROVIDER", "x_api")
+        with (
+            patch(
+                "aios.services.bookmark_ingest.ingest_bookmarks",
+                side_effect=NotionAuthError("401"),
+            ),
+            patch("aios.worker.tasks.twitter.alert_auth_failure") as alert,
+            pytest.raises(NotionAuthError),
+        ):
+            sync_bookmarks()
+
+        alert.assert_called_once()
+        assert alert.call_args.args[1] == "aios.worker.tasks.twitter.sync_bookmarks:notion"
+
     def test_bookmark_sync_alerts_then_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """XAuthError from the bookmark sync is alerted the same way."""
         monkeypatch.setenv("POSTGRES_PASSWORD", "testpw")
@@ -96,7 +148,7 @@ class TestAuthFailuresAlert:
             sync_bookmarks()
 
         alert.assert_called_once()
-        assert alert.call_args.args[1] == "aios.worker.tasks.twitter.sync_bookmarks"
+        assert alert.call_args.args[1] == "aios.worker.tasks.twitter.sync_bookmarks:x"
 
 
 class TestCeleryApp:

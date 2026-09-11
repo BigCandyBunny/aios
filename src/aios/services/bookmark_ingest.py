@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aios.models.bookmark_tracker import ProcessedBookmark
 from aios.models.sync_metadata import SyncMetadata
+from aios.services.notion_auth import NotionAuthError
 from aios.services.notion_writer import NotionWriter
 from aios.services.twitter import Bookmark, BookmarkProvider
 
@@ -153,6 +154,11 @@ async def ingest_bookmarks(
             page_id = await writer.create_page(bookmark)
             await mark_synced(session, bookmark, page_id)
             written.append(bookmark)
+        except NotionAuthError:
+            # Not a bad bookmark: every write will fail the same way. Let the
+            # task alert on it instead of logging one failure per bookmark.
+            await session.rollback()
+            raise
         except Exception:
             # Isolate a bad bookmark so it can't wedge the whole cycle (this job
             # runs unattended hourly). It stays unrecorded and is retried next

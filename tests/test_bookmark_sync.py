@@ -66,6 +66,15 @@ class _FlakyWriter:
         return f"page-{bookmark.id}"
 
 
+class _RevokedWriter:
+    """Every write fails with a Notion auth error, as with a revoked key."""
+
+    async def create_page(self, bookmark: Bookmark) -> str:
+        from aios.services.notion_auth import NotionAuthError
+
+        raise NotionAuthError("401")
+
+
 class TestSinceIdState:
     """get/set_since_id persist incremental cursor in sync_metadata.
 
@@ -87,6 +96,18 @@ class TestIngestBookmarks:
 
     Author: Leif Naess
     """
+
+    @pytest.mark.anyio
+    async def test_revoked_notion_key_is_not_isolated_per_bookmark(
+        self, session: AsyncSession
+    ) -> None:
+        """Per-bookmark isolation is for bad bookmarks, not a dead integration token."""
+        from aios.services.notion_auth import NotionAuthError
+
+        provider = _FakeProvider([_bm("1"), _bm("2")])
+
+        with pytest.raises(NotionAuthError):
+            await ingest_bookmarks(session, provider, _RevokedWriter())  # type: ignore[arg-type]
 
     @pytest.mark.anyio
     async def test_writes_unsynced_oldest_first_and_advances_cursor(

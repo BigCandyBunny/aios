@@ -255,6 +255,121 @@ class TestSyncAll:
     """
 
     @pytest.mark.anyio
+    async def test_rejected_token_escapes_instead_of_counting_as_failed(
+        self, session: AsyncSession
+    ) -> None:
+        """A 401 used to become ``failed: 1`` inside ``success: True``."""
+        from aios.services.notion_auth import NotionAuthError
+
+        service = NotionSyncService(api_key="revoked", database_ids=["db-1", "db-2"])
+
+        with (
+            patch.object(
+                service, "_query_modified_pages", side_effect=NotionAuthError("401")
+            ) as query,
+            pytest.raises(NotionAuthError),
+        ):
+            await service.sync_all(session)
+
+        assert query.call_count == 1  # does not go on to the next database
+
+    @pytest.mark.anyio
+    async def test_rejected_token_on_page_export_escapes_per_page_isolation(
+        self, session: AsyncSession
+    ) -> None:
+        """A 401 from notion2md's client is not a bad page; it aborts the database sync."""
+        from aios.services.notion_auth import NotionAuthError
+
+        service = NotionSyncService(api_key="revoked", database_ids=["db-1"])
+        pages = [
+            {"id": "p1", "properties": {"Name": {"type": "title", "title": []}}},
+            {"id": "p2", "properties": {"Name": {"type": "title", "title": []}}},
+        ]
+        with (
+            patch.object(service, "_query_modified_pages", return_value=pages),
+            patch.object(
+                service, "_fetch_page_markdown", side_effect=NotionAuthError("401")
+            ) as fetch,
+            pytest.raises(NotionAuthError),
+        ):
+            await service.sync_all(session)
+
+        assert fetch.await_count == 1
+
+
+class TestNotionAuthDetection:
+    """The two HTTP paths and the notion2md path all surface a 401 as NotionAuthError.
+
+    Author: Leif Naess
+    """
+
+    def test_raise_for_notion_auth(self) -> None:
+        """401/403 become NotionAuthError; anything else is left to raise_for_status."""
+        from unittest.mock import MagicMock
+
+        from aios.services.notion_auth import NotionAuthError, raise_for_notion_auth
+
+        with pytest.raises(NotionAuthError, match="401"):
+            raise_for_notion_auth(MagicMock(status_code=401, text="API token is invalid."))
+        raise_for_notion_auth(MagicMock(status_code=429))  # no raise
+
+    @pytest.mark.anyio
+    async def test_query_401_on_the_wire(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A real 401 response through the database query client raises NotionAuthError."""
+        import httpx
+
+        from aios.services import notion_sync
+        from aios.services.notion_auth import NotionAuthError
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"code": "unauthorized"}, request=request)
+
+        real_client = httpx.Client  # notion_sync.httpx is this same module object
+        monkeypatch.setattr(
+            notion_sync.httpx,
+            "Client",
+            lambda **kw: real_client(transport=httpx.MockTransport(handler)),
+        )
+        service = NotionSyncService(api_key="revoked", database_ids=["db-1"])
+
+        with pytest.raises(NotionAuthError, match="401"):
+            await service._query_modified_pages("db-1", None)
+
+    @pytest.mark.anyio
+    async def test_page_export_401_is_translated(self) -> None:
+        """notion_client's APIResponseError 401 becomes NotionAuthError."""
+        import httpx
+        from notion_client.errors import APIResponseError
+
+        from aios.services.notion_auth import NotionAuthError
+
+        error = APIResponseError(
+            code="unauthorized",
+            status=401,
+            message="API token is invalid.",
+            headers=httpx.Headers(),
+            raw_body_text="",
+        )
+        service = NotionSyncService(api_key="revoked", database_ids=["db-1"])
+
+        with (
+            patch("aios.services.notion_sync.StringExporter", side_effect=error),
+            pytest.raises(NotionAuthError, match="401"),
+        ):
+            await service._fetch_page_markdown("p1")
+
+    @pytest.mark.anyio
+    async def test_page_export_other_errors_pass_through(self) -> None:
+        """A non-auth export failure keeps its type so per-page isolation still applies."""
+        service = NotionSyncService(api_key="k", database_ids=["db-1"])
+
+        with (
+            patch("aios.services.notion_sync.StringExporter", side_effect=ValueError("boom")),
+            pytest.raises(ValueError),
+        ):
+            await service._fetch_page_markdown("p1")
+
+    @pytest.mark.anyio
     async def test_sync_empty_database(self, session: AsyncSession) -> None:
         """Sync with no modified pages returns zeros."""
         service = NotionSyncService(api_key="test", database_ids=["db-1"])

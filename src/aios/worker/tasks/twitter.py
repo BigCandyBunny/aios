@@ -13,6 +13,7 @@ import logging
 
 from celery import shared_task
 
+from aios.services.notion_auth import NotionAuthError
 from aios.services.x_provider import XAuthError
 from aios.worker.alerting import alert_auth_failure
 
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
     name="aios.worker.tasks.twitter.sync_bookmarks",
     bind=True,
     autoretry_for=(Exception,),
-    dont_autoretry_for=(XAuthError,),
+    dont_autoretry_for=(XAuthError, NotionAuthError),
     max_retries=3,
     retry_backoff=True,
 )
@@ -84,8 +85,13 @@ def sync_bookmarks(self: object) -> dict[str, object]:
 
     try:
         new_count = asyncio.run(_run())
-    except XAuthError as exc:
-        alert_auth_failure(settings, "aios.worker.tasks.twitter.sync_bookmarks", str(exc))
+    except (XAuthError, NotionAuthError) as exc:
+        # Two credentials, two once-a-day gates: an X failure in the morning
+        # must not silence a Notion failure in the afternoon.
+        credential = "notion" if isinstance(exc, NotionAuthError) else "x"
+        alert_auth_failure(
+            settings, f"aios.worker.tasks.twitter.sync_bookmarks:{credential}", str(exc)
+        )
         raise
     logger.info("Bookmark sync complete: %d new bookmarks", new_count)
     return {"success": True, "new_bookmarks": new_count}

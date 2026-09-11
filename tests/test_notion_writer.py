@@ -37,6 +37,29 @@ class TestCreatePage:
     """
 
     @pytest.mark.anyio
+    async def test_post_401_on_the_wire_is_an_auth_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A real 401 through the page-create client raises NotionAuthError."""
+        import httpx
+
+        from aios.services import notion_writer
+        from aios.services.notion_auth import NotionAuthError
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"code": "unauthorized"}, request=request)
+
+        real_client = httpx.Client  # notion_writer.httpx is this same module object
+        monkeypatch.setattr(
+            notion_writer.httpx,
+            "Client",
+            lambda **kw: real_client(transport=httpx.MockTransport(handler)),
+        )
+
+        with pytest.raises(NotionAuthError, match="401"):
+            await _writer().create_page(_bm())
+
+    @pytest.mark.anyio
     async def test_builds_inbox_payload_and_returns_page_id(self) -> None:
         """Payload targets the Inbox DB with Name/URL/Date/Tags + body."""
         writer = _writer()

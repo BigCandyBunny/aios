@@ -25,6 +25,11 @@ from aios.models.article import (
 )
 from aios.models.sync_metadata import SyncMetadata
 from aios.services.article_repository import compute_url_hash
+from aios.services.notion_auth import (
+    NotionAuthError,
+    notion_auth_error_from,
+    raise_for_notion_auth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +149,9 @@ class NotionSyncService:
                 for key in totals:
                     totals[key] += counts.get(key, 0)
             except httpx.HTTPStatusError as exc:
+                # NotionAuthError is deliberately not caught here: a rejected
+                # token fails every database identically and must reach the
+                # task, not become one "failed" in a successful result.
                 logger.exception("Notion API error syncing database %s: %s", db_id, str(exc))
                 totals["failed"] += 1
 
@@ -184,6 +192,9 @@ class NotionSyncService:
             try:
                 result = await self._process_page(session, page)
                 counts[result] += 1
+            except NotionAuthError:
+                # Not a bad page: every page will fail the same way.
+                raise
             except Exception:
                 logger.exception("Failed to process Notion page %s", page.get("id", "unknown"))
                 counts["failed"] += 1
@@ -226,6 +237,7 @@ class NotionSyncService:
             with httpx.Client(timeout=30.0) as client:
                 while has_more:
                     response = client.post(url, headers=self._headers, json=request_body)
+                    raise_for_notion_auth(response)
                     response.raise_for_status()
                     data = response.json()
                     all_pages.extend(data.get("results", []))
@@ -328,7 +340,13 @@ class NotionSyncService:
             return exporter.export()
 
         async with _RATE_LIMIT_SEMAPHORE:
-            markdown: str = await asyncio.to_thread(_export)
+            try:
+                markdown: str = await asyncio.to_thread(_export)
+            except Exception as exc:
+                auth_error = notion_auth_error_from(exc)
+                if auth_error is not None:
+                    raise auth_error from exc
+                raise
             await asyncio.sleep(_RATE_LIMIT_DELAY)
 
         return markdown
