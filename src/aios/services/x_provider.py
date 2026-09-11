@@ -36,6 +36,31 @@ _MAX_PAGES = 50
 _PAGE_SIZE = 100
 _REFRESH_SKEW_SECONDS = 60  # refresh slightly before expiry
 
+
+class XAuthError(RuntimeError):
+    """X credentials are missing, unreadable, rejected or revoked.
+
+    Every run fails the same way until someone re-authorizes, so callers
+    alert on it and do not retry.
+
+    Author: Leif Naess
+    """
+
+
+def raise_for_auth(response: httpx.Response) -> None:
+    """Raise XAuthError for a 401/403 from the X API.
+
+    ``raise_for_status`` would turn these into a generic HTTPStatusError,
+    which the task retries three times and buries in the log.
+
+    Author: Leif Naess
+    """
+    if response.status_code in (401, 403):
+        raise XAuthError(
+            f"X API returned {response.status_code} — the token is rejected. {response.text[:200]}"
+        )
+
+
 # Only URLs ending in a real image extension are embedded as Notion image
 # blocks; anything else degrades to a text link (a non-image URL would make
 # Notion reject the whole page, wedging the at-least-once retry loop).
@@ -216,6 +241,7 @@ class XApiProvider:
         def _get() -> dict:
             with httpx.Client(timeout=30.0) as client:
                 response = client.get(url, headers=headers, params=params)
+                raise_for_auth(response)
                 response.raise_for_status()
                 return response.json()
 
@@ -264,13 +290,25 @@ class XApiProvider:
         """
         token = self._load_token()
         if token is None:
-            raise RuntimeError("No X token stored — run the one-time `authorize` step first.")
+            if self._token_path.exists():
+                raise XAuthError(
+                    f"X token at {self._token_path} is unreadable (wrong encryption key or "
+                    "corrupt file) — re-run the one-time `authorize` step."
+                )
+            raise XAuthError("No X token stored — run the one-time `authorize` step first.")
 
         expires_at = float(token.get("expires_at", 0))
         if expires_at - _REFRESH_SKEW_SECONDS > time.time():
             return token["access_token"]
 
-        token = await asyncio.to_thread(self._refresh_token, token)
+        from oauthlib.oauth2 import OAuth2Error
+
+        try:
+            token = await asyncio.to_thread(self._refresh_token, token)
+        except OAuth2Error as exc:
+            # The provider rejected the refresh token (revoked, expired, wrong
+            # client). Network errors are not OAuth2Error and stay retryable.
+            raise XAuthError(f"X token refresh rejected: {exc}") from exc
         self._save_token(token)
         return token["access_token"]
 

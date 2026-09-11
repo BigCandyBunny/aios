@@ -136,6 +136,36 @@ class TestAlertService:
         assert "90%" in text
 
     @pytest.mark.anyio
+    async def test_auth_failure_sends_alert(self, alert_service: AlertService) -> None:
+        """An authentication failure names the task and the error."""
+        await alert_service.auth_failure(
+            "aios.worker.tasks.gmail.check_gmail",
+            "No usable Gmail credentials. Run scripts/authorize_gmail.py on the host",
+        )
+
+        mock = _get_mock(alert_service)
+        mock.assert_awaited_once()
+        text: str = mock.call_args.kwargs["text"]
+        assert "Authentication" in text
+        assert "check_gmail" in text
+        assert "No usable Gmail credentials" in text
+        # The error text is sent with parse_mode=Markdown; an unbalanced `_`
+        # makes Telegram reject the whole message with a 400.
+        assert r"authorize\_gmail.py" in text
+
+    @pytest.mark.anyio
+    async def test_send_failure_is_reported_not_swallowed(
+        self, alert_service: AlertService
+    ) -> None:
+        """A rejected send returns False so callers do not record a delivery."""
+        _get_mock(alert_service).side_effect = RuntimeError("400 can't parse entities")
+
+        delivered = await alert_service.auth_failure("t", "bad")
+
+        assert delivered is False
+        assert await alert_service.auth_failure("t", "bad") is False  # cooldown not marked
+
+    @pytest.mark.anyio
     async def test_service_degraded_sends_alert(self, alert_service: AlertService) -> None:
         """Service degradation sends a Telegram message."""
         await alert_service.service_degraded("redis", "Connection refused")

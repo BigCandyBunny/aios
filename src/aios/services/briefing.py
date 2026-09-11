@@ -8,7 +8,6 @@ Author: Leif Naess
 """
 
 import logging
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -24,6 +23,7 @@ from aios.models.briefing import Briefing
 from aios.models.email_tracker import ProcessedEmail
 from aios.models.event import Event
 from aios.models.message import Message, MessageRole
+from aios.services.telegram import escape_telegram_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -95,20 +95,6 @@ async def summarize_email_entries(claude: "ClaudeService", entries: list[EmailEn
         return ""
     payload = [{"sender": e.sender, "subject": e.subject, "body": e.snippet} for e in entries]
     return await claude.asummarize_batch(payload, max_per_summary=len(payload))
-
-
-def escape_telegram_markdown(text: str) -> str:
-    """Escape Telegram Markdown special characters in text.
-
-    Author: Leif Naess
-
-    Args:
-        text: Raw text that may contain Markdown characters.
-
-    Returns:
-        Text with special characters escaped.
-    """
-    return re.sub(r"([*_`\[])", r"\\\1", text)
 
 
 def _compute_briefing_period(reference_hour: int = 7) -> tuple[datetime, datetime]:

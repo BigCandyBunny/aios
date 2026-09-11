@@ -8,6 +8,9 @@ import logging
 
 from celery import shared_task
 
+from aios.services.gmail import GmailAuthError
+from aios.worker.alerting import alert_auth_failure
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,7 +45,11 @@ def sync_google_drive(self: object) -> dict[str, object]:
         token_path=settings.google_token_path,
         encryption_key=settings.token_encryption_key,
     )
-    credentials = gmail_service.authorize()
+    try:
+        credentials = gmail_service.authorize()
+    except GmailAuthError as exc:
+        alert_auth_failure(settings, "aios.worker.tasks.google_drive.sync_google_drive", str(exc))
+        raise
 
     engine = create_engine(settings.database_url)
     session_factory = create_session_factory(engine)

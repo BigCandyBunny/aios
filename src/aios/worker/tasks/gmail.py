@@ -15,6 +15,7 @@ import logging
 from celery import shared_task
 
 from aios.services.gmail import GmailAuthError
+from aios.worker.alerting import alert_auth_failure
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,11 @@ def check_gmail(self: object) -> dict[str, object]:
         finally:
             await engine.dispose()
 
-    new_count = asyncio.run(_run())
+    try:
+        new_count = asyncio.run(_run())
+    except GmailAuthError as exc:
+        alert_auth_failure(settings, "aios.worker.tasks.gmail.check_gmail", str(exc))
+        raise
 
     logger.info("Gmail check complete: %d new emails recorded", new_count)
     return {"success": True, "new_emails": new_count}

@@ -185,7 +185,9 @@ See `planning_docs/prompt_injection_audit.md` for the full injection analysis.
 - **Google Drive:** Read-only scope, 3-layer dedup (Drive MD5 → file SHA-256 → content SHA-256), rate limited
 - **n8n:** Workflow registry validation, local-network-only access
 - **Network:** Docker services bound to localhost, Tailscale Funnel for HTTPS (Caddy optional via `--caddy` flag)
-- **Monitoring:** Prometheus metrics at `/metrics`, structured JSON logging in production, Telegram alerts
+- **Monitoring:** Prometheus metrics at `/metrics`, structured JSON logging in production, Telegram alerts.
+  A scheduled task that cannot authenticate (`gmail-check`, `google-drive-sync`, `twitter-bookmarks-sync`)
+  sends one Telegram alert per task per day to every allowed user, then fails without autoretry.
 
 ## Model Routing
 

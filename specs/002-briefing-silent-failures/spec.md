@@ -25,12 +25,17 @@ named error instead of trying to open a browser.
       `Event loop is closed` in the worker log)
 - [ ] Deployed on `.28`: `gmail-check` and `google-drive-sync` succeed; the 11 reset articles
       summarize; briefing #148+ shows period-scoped counts
+- [ ] A task that cannot authenticate (`GmailAuthError`, `XAuthError`) sends one Telegram alert
+      per task per day to every allowed user, then fails without autoretry
 
 ## Scope / non-goals
 
 - In: `services/gmail.py`, `services/x_provider.py`, `services/model_router.py`,
   `services/briefing.py`, `worker/tasks/{gmail,articles}.py`, `scripts/authorize_gmail.py`.
-- Out: wiring `AlertService` (unused today) to task failures; the nine April Medium download
+- In (added 2026-09-11): wiring `AlertService` to task auth failures.
+- Out: auth alerts for the Notion sync, articles, briefing and agent tasks — a revoked
+  `NOTION_API_KEY` still surfaces only as a generic `HTTPStatusError` in the log (same class,
+  next sprint); the nine April Medium download
   failures (real, old, left as they are); moving `.28` from `ci/one-gate-command` to `main`
   happens as part of the deploy, not as code.
 
@@ -49,7 +54,9 @@ summarizer fault on `.28` against article 10137: `max_tokens=500` → `finish_re
 - [x] model_router.py: `think` on OpenRouter path, `finish_reason`, empty-content warning, `aclose`
 - [x] articles.py: skip empty bodies, router inside the loop, `finally` cleanup
 - [x] briefing.py: `since` on failed count
-- [ ] PR, merge, deploy on `.28`, reset the 11 articles, verify next runs
+- [x] PR #12, merge, deploy on `.28`, reset the 11 articles, verify manual runs
+- [ ] alerting.py + AlertService.auth_failure, wired into gmail / google_drive / twitter tasks
+- [ ] Verify briefing #148 (2026-09-12 05:30 UTC)
 
 ## Verification
 
@@ -92,3 +99,19 @@ briefing #148 `Pipeline` count ≤ the period's failures.
 - 2026-09-11: The migration re-encrypts the token bytes as granted rather than saving the
   `Credentials` object, which would rewrite `scopes` to today's `SCOPES` list and make the file
   claim a Drive scope the June token may not have.
+- 2026-09-11: Deployed (PR #12, `.28` on `main` b849793). Manual runs: token migrated to Fernet,
+  `Gmail check complete: 0 new emails`, `sync_google_drive` created 35 / unchanged 38 / failed 0,
+  `summarize_pending` 8/11 OK + 3 `empty article body`; 0 ERROR/Traceback lines since.
+- 2026-09-11: Pulled `AlertService` wiring into scope after all. The four-week outage was only
+  ever visible in a log nobody reads; `AlertService` was complete, tested and unused. The gate is
+  one alert per task per day (Redis `SET NX EX`, so it holds across the worker's forked
+  processes) rather than the service's in-memory 15-minute cooldown — the user wants one digest
+  a day, not an hourly page, and per-process memory would have paged from each fork.
+- 2026-09-11: Second adversary review (NO-GO, fixed): the alert text was sent as Telegram
+  Markdown unescaped — the real Gmail error contains `authorize_gmail.py`, one unbalanced `_`,
+  which Telegram rejects with a 400 that `_send` swallowed after the Redis gate had already
+  claimed the day. `escape_telegram_markdown` already existed in `briefing.py`; it now lives in
+  `telegram.py` and every `AlertService` message uses it, `_send` returns a delivery bool, and a
+  failed delivery releases the gate. Also, `XAuthError` only covered a never-authorized bot; a
+  revoked refresh token (`OAuth2Error`) and a 401/403 from the API — the realistic outage shapes
+  — now raise it too, and an unreadable token file is no longer reported as an absent one.

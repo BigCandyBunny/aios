@@ -4,6 +4,7 @@ Author: Leif Naess
 """
 
 import logging
+import re
 
 import httpx
 
@@ -11,6 +12,24 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 MAX_MESSAGE_LENGTH = 4096
+
+
+def escape_telegram_markdown(text: str) -> str:
+    """Escape Telegram Markdown special characters in text.
+
+    Any free text interpolated into a ``parse_mode="Markdown"`` message
+    must pass through here: one unbalanced ``_`` (``authorize_gmail.py``)
+    makes Telegram reject the whole message with a 400.
+
+    Author: Leif Naess
+
+    Args:
+        text: Raw text that may contain Markdown characters.
+
+    Returns:
+        Text with special characters escaped.
+    """
+    return re.sub(r"([*_`\[])", r"\\\1", text)
 
 
 class TelegramService:

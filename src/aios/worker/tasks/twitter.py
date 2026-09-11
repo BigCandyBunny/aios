@@ -13,6 +13,9 @@ import logging
 
 from celery import shared_task
 
+from aios.services.x_provider import XAuthError
+from aios.worker.alerting import alert_auth_failure
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,6 +23,7 @@ logger = logging.getLogger(__name__)
     name="aios.worker.tasks.twitter.sync_bookmarks",
     bind=True,
     autoretry_for=(Exception,),
+    dont_autoretry_for=(XAuthError,),
     max_retries=3,
     retry_backoff=True,
 )
@@ -78,6 +82,10 @@ def sync_bookmarks(self: object) -> dict[str, object]:
         finally:
             await engine.dispose()
 
-    new_count = asyncio.run(_run())
+    try:
+        new_count = asyncio.run(_run())
+    except XAuthError as exc:
+        alert_auth_failure(settings, "aios.worker.tasks.twitter.sync_bookmarks", str(exc))
+        raise
     logger.info("Bookmark sync complete: %d new bookmarks", new_count)
     return {"success": True, "new_bookmarks": new_count}

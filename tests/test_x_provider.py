@@ -9,7 +9,7 @@ Author: Leif Naess
 """
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -235,3 +235,53 @@ class TestTokenStorage:
     def test_load_returns_none_when_absent(self, tmp_path) -> None:
         """Missing token file yields None (triggers first-time authorize)."""
         assert _provider(tmp_path)._load_token() is None
+
+    @pytest.mark.anyio
+    async def test_missing_token_raises_auth_error(self, tmp_path) -> None:
+        """No stored token is an auth error the task can recognise, not a bare RuntimeError."""
+        from aios.services.x_provider import XAuthError
+
+        with pytest.raises(XAuthError, match="authorize"):
+            await _provider(tmp_path)._ensure_access_token()
+
+    @pytest.mark.anyio
+    async def test_unreadable_token_is_not_reported_as_absent(self, tmp_path) -> None:
+        """A present-but-undecryptable token must not tell the operator to authorize afresh."""
+        from cryptography.fernet import Fernet
+
+        from aios.services.x_provider import XAuthError
+
+        provider = _provider(tmp_path, encryption_key=Fernet.generate_key().decode())
+        provider._token_path.write_bytes(b"gAAAAnot-a-real-fernet-token")
+
+        with pytest.raises(XAuthError, match="unreadable"):
+            await provider._ensure_access_token()
+
+    @pytest.mark.anyio
+    async def test_revoked_refresh_token_is_an_auth_error(self, tmp_path) -> None:
+        """A refresh the provider rejects is the four-week-outage shape; it must alert."""
+        import json
+
+        from oauthlib.oauth2 import InvalidGrantError
+
+        from aios.services.x_provider import XAuthError
+
+        provider = _provider(tmp_path)
+        provider._token_path.write_text(
+            json.dumps({"access_token": "a", "refresh_token": "r", "expires_at": 1.0})
+        )
+        with (
+            patch.object(provider, "_refresh_token", side_effect=InvalidGrantError()),
+            pytest.raises(XAuthError, match="refresh"),
+        ):
+            await provider._ensure_access_token()
+
+    def test_api_401_is_an_auth_error(self) -> None:
+        """401/403 from the bookmarks endpoint is an auth failure, not a transient HTTP error."""
+        from aios.services.x_provider import XAuthError, raise_for_auth
+
+        unauthorized = MagicMock(status_code=401, text="Unauthorized")
+        with pytest.raises(XAuthError, match="401"):
+            raise_for_auth(unauthorized)
+
+        raise_for_auth(MagicMock(status_code=200))  # no raise
