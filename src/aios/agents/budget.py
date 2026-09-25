@@ -21,6 +21,14 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 }
 
 DEFAULT_BUDGET_USD = 5.0
+
+# Output cap per model call, for both agents. Unset, OpenRouter reserves the
+# model default (131072) against the balance, so a one-line reply failed with
+# 402 at any balance under a few dollars (2026-09-23..25). 16384 keeps
+# truncation rare -- glm-5.2 may spend part of it reasoning -- while reserving
+# an eighth of the default.
+AGENT_MAX_TOKENS = 16384
+
 SOFT_CAP_RATIO = 0.8
 
 

@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aios.agents.budget import AGENT_MAX_TOKENS
 from aios.agents.identity import load_identity
 from aios.agents.tools.article_lookup import (
     get_article_summary as article_summary_tool,
@@ -131,6 +132,12 @@ class ChatDeps:
     model_router: ModelRouter | None = None
 
 
+# Appended to a reply the model cut off at AGENT_MAX_TOKENS. pydantic-ai returns
+# truncated text as ordinary output (finish_reason='length'); unmarked, a
+# half-answer would be stored and returned as a complete one.
+TRUNCATION_NOTICE = "\n\n[reply truncated at the output limit]"
+
+
 def create_chat_agent(
     identity_dir: str = "identity", verbosity: str = "standard"
 ) -> Agent[ChatDeps, str]:
@@ -146,6 +153,7 @@ def create_chat_agent(
         deps_type=ChatDeps,
         name="aios-chat",
         defer_model_check=True,
+        model_settings={"max_tokens": AGENT_MAX_TOKENS},
     )
 
     @agent.tool
@@ -470,6 +478,12 @@ async def handle_message(
         AGENT_LATENCY.labels(agent="chat").observe(time.perf_counter() - start)
 
     response_text = result.output
+    if result.response.finish_reason == "length":
+        AGENT_ERRORS.labels(agent="chat", error_type="truncated").inc()
+        logger.warning(
+            "Chat reply for chat_id=%d truncated at %d tokens", deps.chat_id, AGENT_MAX_TOKENS
+        )
+        response_text += TRUNCATION_NOTICE
     await save_message(deps.session_factory, deps.chat_id, MessageRole.USER, user_message)
     await save_message(deps.session_factory, deps.chat_id, MessageRole.ASSISTANT, response_text)
 

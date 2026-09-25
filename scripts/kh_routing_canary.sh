@@ -119,7 +119,14 @@ http=$(curl -s -o /tmp/kh_routing_canary.out -w '%{http_code}' --max-time "$TIME
         -X POST "$AIOS_URL" -H "X-API-Key: $key" \
         -H 'Content-Type: application/json' -d "$body")
 if [ "$http" != "200" ]; then
-  echo "agent endpoint returned HTTP $http"
+  # The route's `detail` names the cause -- a 503 is both "LLM provider out of
+  # credit" and "Database not available", and the status alone cannot tell them
+  # apart. Falls back to the raw body when it is not JSON.
+  detail=$(python3 -c 'import json,sys
+raw=open(sys.argv[1]).read()
+try: print(json.loads(raw).get("detail", raw)[:120])
+except Exception: print(raw[:120])' /tmp/kh_routing_canary.out 2>/dev/null)
+  echo "agent endpoint returned HTTP $http${detail:+: $detail}"
   exit 1
 fi
 

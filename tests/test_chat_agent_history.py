@@ -12,7 +12,7 @@ A failed run must leave history exactly as it found it.
 Author: Leif Naess
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -26,8 +26,14 @@ CHAT_ID = 900001
 
 
 @dataclass
+class _Response:
+    finish_reason: str = "stop"
+
+
+@dataclass
 class _Result:
     output: str
+    response: _Response = field(default_factory=_Response)
 
 
 class _StubAgent:

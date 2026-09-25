@@ -15,6 +15,7 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aios.agents.budget import (
+    AGENT_MAX_TOKENS,
     BudgetExceededError,
     BudgetTracker,
     UsageRecord,
@@ -117,6 +118,7 @@ def create_task_agent(
         deps_type=TaskDeps,
         name="aios-task",
         defer_model_check=True,
+        model_settings={"max_tokens": AGENT_MAX_TOKENS},
     )
 
     @agent.tool

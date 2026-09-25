@@ -1,6 +1,6 @@
 # Sprint 002 — Briefing Silent Failures
 
-Status: active   Updated: 2026-09-11
+Status: active   Updated: 2026-09-25
 
 ## Outcome
 
@@ -27,7 +27,7 @@ named error instead of trying to open a browser.
       summarize; briefing #148+ shows period-scoped counts
 - [x] A task that cannot authenticate (`GmailAuthError`, `XAuthError`) sends one Telegram alert
       per task per day to every allowed user, then fails without autoretry
-- [ ] A rejected Notion token (401/403) raises `NotionAuthError` from both the sync reader and
+- [x] A rejected Notion token (401/403) raises `NotionAuthError` from both the sync reader and
       the Inbox writer, escapes the per-database and per-bookmark isolation, and is alerted
       from `sync_notion_pages` and `sync_bookmarks`
 
@@ -136,3 +136,19 @@ briefing #148 `Pipeline` count ≤ the period's failures.
   showed both `raise_for_notion_auth` call sites could be deleted with the suite staying green;
   each now has a wire-level test driving a real 401 through `httpx.MockTransport`. The bookmark
   task alerts X and Notion failures under separate day-gate keys.
+- 2026-09-11: PR #14 merged and deployed on `.28` (fea589b); worker clean after restart.
+- 2026-09-25: Chat replies capped at `CHAT_MAX_TOKENS=4096` and `/api/agent/query` maps a provider
+  402 to 503 "LLM provider out of credit". Why: the kh routing canary read HTTP 500 on
+  2026-09-23..25; the cause was OpenRouter 402 because each chat call reserved the provider default
+  of 131072 output tokens, which fails at any balance under a few dollars even for a one-line
+  reply, and the route flattened it into a generic 500 that named nothing. Telegram still replies
+  with the generic `AGENT_ERROR_REPLY` on the same error (not changed).
+- 2026-09-25: Adversary review of PR #15 (NO-GO) found the cap created a new silent success:
+  pydantic-ai returns text cut off at `max_tokens` (`finish_reason='length'`) as ordinary output,
+  so a half-answer was stored and returned as complete. Now marked with `TRUNCATION_NOTICE` in
+  both reply and history, counted as `AGENT_ERRORS{error_type="truncated"}`. The cap is one
+  constant, `budget.AGENT_MAX_TOKENS = 16384`, shared by the task agent, which had the same
+  uncapped 402 exposure in Celery. 16384, not 4096, because glm-5.2 may spend part of the cap on
+  reasoning; it still reserves an eighth of the default. The canary now prints the route's
+  `detail`, since 503 also means "Database not available". UNVERIFIED: that OpenRouter's credit
+  reservation follows `max_completion_tokens` — confirm from the first canary run after deploy.

@@ -15,6 +15,7 @@ import time
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
+from pydantic_ai.exceptions import ModelHTTPError
 
 from aios.agents.chat_agent import ChatDeps, create_chat_agent, handle_message
 from aios.api.dependencies import get_db_session_factory, get_redis_client
@@ -119,6 +120,13 @@ async def agent_query(
 
     try:
         response_text = await handle_message(_chat_agent, deps, payload.message)
+    except ModelHTTPError as exc:
+        # 402 is the provider refusing on credit, not the agent failing: say so,
+        # so the canary and the caller name the cause instead of a flat 500.
+        logger.exception("Agent query failed for chat_id=%d", payload.chat_id)
+        if exc.status_code == 402:
+            raise HTTPException(status_code=503, detail="LLM provider out of credit") from None
+        raise HTTPException(status_code=500, detail="Agent failed to process the query") from None
     except Exception:
         # `from None` — the cause is already in the log via logger.exception, and the
         # client gets a flat 500 either way. Chaining would only widen the traceback.
