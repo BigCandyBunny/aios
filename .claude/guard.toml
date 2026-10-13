@@ -37,3 +37,19 @@ exempt = [
     "*.md", "specs/*", "docs/*", ".claude/*", ".gitignore",
     "tests/*", "test_*.py", "*_test.py",
 ]
+
+# The rest of the declaration, added 2026-10-13. Since that day guard.py refuses
+# a guard.toml that leaves a section out: a missing section switched its hook
+# off silently, and this file had been [ci] and [spec]-only. See
+# ~/.claude/house/enforcement.md.
+
+[tdd]
+# src/ is the service; scripts/ are the operational entry points.
+source = ["src", "scripts"]
+
+[review]
+# `git push` carrying any of these needs a FINISHED adversary review this
+# session. The briefing, alerting and ingestion code: a silent failure here is a
+# morning with no briefing and nothing saying so (specs/002).
+paths = ["src/*"]
+agents = ["adversary"]

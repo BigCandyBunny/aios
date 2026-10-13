@@ -3,6 +3,8 @@
 @~/.claude/house/verification.md  evidence before assertions
 @~/.claude/house/typescript.md    the SvelteKit frontend under frontend/
 @~/.claude/house/sdd.md           sprint specs under specs/ -- the log rule the commit guard enforces
+@~/.claude/house/enforcement.md   the hooks behind .claude/guard.toml
+@~/.claude/house/ci.md            the gate contract
 
 # aios
 
