@@ -29,6 +29,11 @@ uv run alembic upgrade head
 
 See `planning_docs/user_guides/Customer_Readiness_Checklist.md` for full deployment instructions covering all 18 phases.
 
+Addresses in the docs, tests and examples (`192.0.2.x`) are documentation placeholders (RFC 5737).
+The last octet follows the estate's convention, where a VM's ID ends in its host octet (`.28` is vm-428,
+`.30` the n8n host, `.16` the Ollama host). Put your own LAN's addresses in `.env`; nothing in the code
+assumes a subnet.
+
 ### Gmail Authorization
 
 ```bash
