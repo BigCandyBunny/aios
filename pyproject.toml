@@ -51,6 +51,10 @@ packages = ["src/aios"]
 [tool.ruff]
 line-length = 99
 target-version = "py313"
+# Since 0.16 `ruff format` also rewrites Python blocks in Markdown. The plans and
+# specs quote fragments (a class body, an excerpt), which it reshapes into
+# something they never were, so Markdown stays out of the formatter.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM"]
